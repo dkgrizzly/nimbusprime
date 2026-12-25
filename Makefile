@@ -17,6 +17,7 @@ endif
 BOARD_UCF      := constraints/pano_g2.ucf
 SMOKE_UCF      := constraints/smoke_g2.ucf
 ISE_SETTINGS   ?= /opt/Xilinx/14.7/ISE_DS/settings64.sh
+YOSYS          ?= yosys
 IVERILOG       ?= iverilog
 VVP            ?= vvp
 VERILATOR      ?= verilator
@@ -25,7 +26,7 @@ RV_PREFIX      ?= riscv64-unknown-elf-
 RV_GCC         := $(RV_PREFIX)gcc
 RV_OBJCOPY     := $(RV_PREFIX)objcopy
 RV_SIZE        := $(RV_PREFIX)size
-RV_ARCH        := -march=rv32imc_zicsr -mabi=ilp32
+RV_ARCH        := -march=rv32ic_zicsr -mabi=ilp32
 
 BUILD_DIR      := build
 
@@ -139,7 +140,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 test-m5-eth test-m5 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 test-m5-eth test-m5 test-m6-pack yosys-g2b yosys-g2c ise-g2b ise-g2c bit-g2b bit-g2c pack-flash test-m6 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -266,6 +267,79 @@ test-m5-eth: ctrl-fw
 	$(BUILD_DIR)/obj_m5_eth/Vpanonimbus_m4_sim_top
 
 test-m5: check-licenses check-privacy test-m5-eth
+
+G2_SYNTH_SRCS := \
+	$(SOC_SRCS) \
+	rtl/mem/ddr2_phy_s6.v \
+	rtl/mem/ddr2_ctrl.v \
+	rtl/boards/g2/g2_clock_reset.v \
+	rtl/boards/g2/g2_video_clkgen.v \
+	rtl/boards/g2/g2_audio_clkgen.v \
+	rtl/boards/g2/dvi_ch7301_tx.v \
+	rtl/boards/g2/panonimbus_g2_top.v
+
+define YOSYS_SYNTH_G2
+	@mkdir -p $(BUILD_DIR)/ise_$(1)
+	$(YOSYS) -q -l $(BUILD_DIR)/ise_$(1)/yosys_$(1).log -p "\
+		verilog_defines -DTARGET_XC6S -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
+		read_verilog -defer $(HAZARD3_INC) $(G2_SYNTH_SRCS); \
+		chparam -set IS_G2C $(2) -set DDR2_CLK_MHZ $(DDR2_CLK_MHZ) -set CTRL_HEX \"$(CURDIR)/$(BUILD_DIR)/ctrl_fw.hex\" panonimbus_g2_top; \
+		synth_xilinx -family xc6s -ise -flatten -nowidelut -top panonimbus_g2_top; \
+		delete t:\$$scopeinfo; \
+		stat; \
+		setundef -zero t:RAMB16* t:RAMB8*; \
+		write_edif -pvector ang $(BUILD_DIR)/ise_$(1)/panonimbus_$(1).edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/ise_$(1)/panonimbus_$(1).edif
+	@echo "=== PanoNimbus $(1) Synthesis Summary ==="
+	@grep -E "Number of cells:|LUT|FD|RAMB16|RAMB8|DSP48|PLL_BASE|DCM_" $(BUILD_DIR)/ise_$(1)/yosys_$(1).log | tail -n 30
+endef
+
+define ISE_PAR_G2
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR)/ise_$(1) && \
+	ngdbuild -aul -p $(2) -uc ../../$(BOARD_UCF) panonimbus_$(1).edif panonimbus_$(1).ngd && \
+	map -p $(2) -pr b -ol high -w -o panonimbus_$(1)_map.ncd panonimbus_$(1).ngd panonimbus_$(1).pcf && \
+	par -ol high -w panonimbus_$(1)_map.ncd panonimbus_$(1).ncd panonimbus_$(1).pcf && \
+	trce -v 3 -s $(3) -n 5 -fastpaths panonimbus_$(1).ncd panonimbus_$(1).pcf -o panonimbus_$(1).twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g ConfigRate:26 -g Compress panonimbus_$(1).ncd panonimbus_$(1).bit panonimbus_$(1).pcf && \
+	$(PYTHON) ../../tools/bit2bin.py panonimbus_$(1).bit -o ../panonimbus_$(1).bin
+	@grep -E "Timing errors:|0 errors|ERROR" $(BUILD_DIR)/ise_$(1)/panonimbus_$(1).twr | head -n 10 || true
+endef
+
+yosys-g2b: ctrl-fw
+	$(call YOSYS_SYNTH_G2,g2b,0)
+
+yosys-g2c: ctrl-fw
+	$(call YOSYS_SYNTH_G2,g2c,1)
+
+ise-g2b: $(BOARD_UCF)
+	$(call ISE_PAR_G2,g2b,xc6slx150-2-fgg484,2)
+
+ise-g2c: $(BOARD_UCF)
+	$(call ISE_PAR_G2,g2c,xc6slx100-3-fgg484,3)
+
+bit-g2b: yosys-g2b ise-g2b
+
+bit-g2c: yosys-g2c ise-g2c
+
+test-m6-pack:
+	$(PYTHON) tools/test_m6_pack.py
+
+pack-flash:
+	$(PYTHON) tools/mk_flash_g2.py --board g2b \
+		--bios v1.32f=$(BUILD_DIR)/nimbus_v132f.rom \
+		--bios v1.31a=$(BUILD_DIR)/nimbus_v131a.rom \
+		--bios v1.40d=$(BUILD_DIR)/nimbus_v140d.rom \
+		$(if $(wildcard $(BUILD_DIR)/panonimbus_g2b.bin),--bit $(BUILD_DIR)/panonimbus_g2b.bin,) \
+		-o $(BUILD_DIR)/panonimbus_g2b_multiboot.bin
+	$(PYTHON) tools/mk_flash_g2.py --board g2c \
+		--bios v1.32f=$(BUILD_DIR)/nimbus_v132f.rom \
+		--bios v1.31a=$(BUILD_DIR)/nimbus_v131a.rom \
+		--bios v1.40d=$(BUILD_DIR)/nimbus_v140d.rom \
+		$(if $(wildcard $(BUILD_DIR)/panonimbus_g2c.bin),--bit $(BUILD_DIR)/panonimbus_g2c.bin,) \
+		-o $(BUILD_DIR)/panonimbus_g2c_multiboot.bin
+
+test-m6: check-licenses check-privacy test-m6-pack
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

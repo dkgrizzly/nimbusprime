@@ -32,10 +32,10 @@ module ddr2_ctrl #(
     input  wire [3:0]            mem_wstrb1,
     input  wire [3:0]            mem_wstrb2,
     input  wire [3:0]            mem_wstrb3,
-    output reg  [31:0]           mem_rdata,
-    output reg  [31:0]           mem_rdata_hi,
-    output reg                   mem_rvalid,
-    output reg                   mem_rvalid_wide,
+    output wire [31:0]           mem_rdata,
+    output wire [31:0]           mem_rdata_hi,
+    output wire                  mem_rvalid,
+    output wire                  mem_rvalid_wide,
     output wire                  mem_ready,
 
     // DDR2A Pads (Bank 3)
@@ -347,26 +347,24 @@ module ddr2_ctrl #(
             s_wdata2_50  <= 32'd0; s_wdata3_50 <= 32'd0;
             s_wstrb0_50  <= 4'd0;  s_wstrb1_50 <= 4'd0;
             s_wstrb2_50  <= 4'd0;  s_wstrb3_50 <= 4'd0;
-            if (IS_100) begin
-                mem_rvalid      <= 1'b0;
-                mem_rvalid_wide <= 1'b0;
-                mem_rdata       <= 32'd0;
-                mem_rdata_hi    <= 32'd0;
-            end
+            mem_rvalid_100      <= 1'b0;
+            mem_rvalid_wide_100 <= 1'b0;
+            mem_rdata_100       <= 32'd0;
+            mem_rdata_hi_100    <= 32'd0;
         end else if (IS_100) begin
-            mem_rvalid      <= 1'b0;
-            mem_rvalid_wide <= 1'b0;
+            mem_rvalid_100      <= 1'b0;
+            mem_rvalid_wide_100 <= 1'b0;
             init_50_s1      <= init_done_r;
             init_done_50    <= init_50_s1;
             ack_s1_50       <= ack_tog_ddr;
             wide_s1_50      <= wide_tog_ddr;
 
             if (rd_stream_50) begin
-                mem_rvalid <= 1'b1;
+                mem_rvalid_100 <= 1'b1;
                 case (rd_out_idx50)
-                    2'd1:    mem_rdata <= rbuf1;
-                    2'd2:    mem_rdata <= rbuf2;
-                    default: mem_rdata <= rbuf3;
+                    2'd1:    mem_rdata_100 <= rbuf1;
+                    2'd2:    mem_rdata_100 <= rbuf2;
+                    default: mem_rdata_100 <= rbuf3;
                 endcase
                 if (rd_out_idx50 == 2'd3) begin
                     rd_stream_50 <= 1'b0;
@@ -377,11 +375,11 @@ module ddr2_ctrl #(
             end
 
             if (wide_s1_50 != wide_seen_50) begin
-                wide_seen_50    <= wide_s1_50;
-                mem_rvalid      <= 1'b1;
-                mem_rvalid_wide <= 1'b1;
-                mem_rdata       <= wide_buf0[wide_seen_50];
-                mem_rdata_hi    <= wide_buf1[wide_seen_50];
+                wide_seen_50        <= wide_s1_50;
+                mem_rvalid_100      <= 1'b1;
+                mem_rvalid_wide_100 <= 1'b1;
+                mem_rdata_100       <= wide_buf0[wide_seen_50];
+                mem_rdata_hi_100    <= wide_buf1[wide_seen_50];
             end
 
             if (bus_busy_50 && (ack_s1_50 != ack_seen_50)) begin
@@ -389,8 +387,8 @@ module ddr2_ctrl #(
                 if (s_we_50 || (s_stream_50 != 2'd0)) begin
                     bus_busy_50 <= 1'b0;
                 end else begin
-                    mem_rvalid <= 1'b1;
-                    mem_rdata  <= rbuf0;
+                    mem_rvalid_100 <= 1'b1;
+                    mem_rdata_100  <= rbuf0;
                     if (!s_burst_50) begin
                         bus_busy_50 <= 1'b0;
                     end else begin
@@ -416,6 +414,16 @@ module ddr2_ctrl #(
             end
         end
     end
+
+    reg [31:0] mem_rdata_100, mem_rdata_hi_100;
+    reg        mem_rvalid_100, mem_rvalid_wide_100;
+    reg [31:0] mem_rdata_50, mem_rdata_hi_50;
+    reg        mem_rvalid_50, mem_rvalid_wide_50;
+
+    assign mem_rdata       = IS_100 ? mem_rdata_100       : mem_rdata_50;
+    assign mem_rdata_hi    = IS_100 ? mem_rdata_hi_100    : mem_rdata_hi_50;
+    assign mem_rvalid      = IS_100 ? mem_rvalid_100      : mem_rvalid_50;
+    assign mem_rvalid_wide = IS_100 ? mem_rvalid_wide_100 : mem_rvalid_wide_50;
 
     // -------------------------------------------------------------------------
     // Core JEDEC DDR2 FSM (runs on clk_ddr: clk_50 @ 50 MHz, clk_100 @ 100 MHz)
@@ -479,12 +487,10 @@ module ddr2_ctrl #(
             req_seen_100    <= 1'b0;
             req_pend_100    <= 1'b0;
 
-            if (!IS_100) begin
-                mem_rvalid      <= 1'b0;
-                mem_rvalid_wide <= 1'b0;
-                mem_rdata       <= 32'd0;
-                mem_rdata_hi    <= 32'd0;
-            end
+            mem_rvalid_50      <= 1'b0;
+            mem_rvalid_wide_50 <= 1'b0;
+            mem_rdata_50       <= 32'd0;
+            mem_rdata_hi_50    <= 32'd0;
         end else begin
             issue_nop();
             wr_dq_oe  <= 1'b0;
@@ -493,10 +499,8 @@ module ddr2_ctrl #(
             wr_dm0    <= 4'b1111;
             wr_dm1    <= 4'b1111;
 
-            if (!IS_100) begin
-                mem_rvalid      <= 1'b0;
-                mem_rvalid_wide <= 1'b0;
-            end
+            mem_rvalid_50      <= 1'b0;
+            mem_rvalid_wide_50 <= 1'b0;
 
             req_s_100 <= req_n_100;
             if (IS_100 && (req_s_100 != req_seen_100)) begin
@@ -514,11 +518,11 @@ module ddr2_ctrl #(
             end
 
             if (!IS_100 && rd_streaming) begin
-                mem_rvalid <= 1'b1;
+                mem_rvalid_50 <= 1'b1;
                 case (rd_out_idx)
-                    2'd1:    mem_rdata <= rbuf1;
-                    2'd2:    mem_rdata <= rbuf2;
-                    default: mem_rdata <= rbuf3;
+                    2'd1:    mem_rdata_50 <= rbuf1;
+                    2'd2:    mem_rdata_50 <= rbuf2;
+                    default: mem_rdata_50 <= rbuf3;
                 endcase
                 if (rd_out_idx == 2'd3) begin
                     rd_streaming <= 1'b0;
@@ -808,8 +812,8 @@ module ddr2_ctrl #(
                             busy_r      <= 1'b0;
                             ack_tog_ddr <= ~ack_tog_ddr;
                         end else begin
-                            mem_rvalid <= 1'b1;
-                            mem_rdata  <= rbuf0;
+                            mem_rvalid_50 <= 1'b1;
+                            mem_rdata_50  <= rbuf0;
                             if (!req_burst_r) begin
                                 busy_r <= 1'b0;
                             end else begin
@@ -860,10 +864,10 @@ module ddr2_ctrl #(
                             stream_col <= stream_col + 10'd4;
                         end
                         if (stream_cyc >= 8'd7) begin
-                            mem_rvalid      <= 1'b1;
-                            mem_rvalid_wide <= 1'b1;
-                            mem_rdata       <= rd_dq0;
-                            mem_rdata_hi    <= rd_dq1;
+                            mem_rvalid_50      <= 1'b1;
+                            mem_rvalid_wide_50 <= 1'b1;
+                            mem_rdata_50       <= rd_dq0;
+                            mem_rdata_hi_50    <= rd_dq1;
                         end
                     end
                     if (stream_cyc == stream_end_cyc)

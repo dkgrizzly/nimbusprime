@@ -153,7 +153,7 @@ module panonimbus_soc #(
         .MTVEC_INIT         (32'h0000_0000),
         .EXTENSION_A        (0),
         .EXTENSION_C        (1),
-        .EXTENSION_M        (1),
+        .EXTENSION_M        (0),
         .EXTENSION_ZBA      (0),
         .EXTENSION_ZBB      (0),
         .EXTENSION_ZBS      (0),

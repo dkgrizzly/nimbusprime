@@ -51,17 +51,18 @@ module nimbus_vga (
     reg  [13:0] pa_addr;
     reg  [3:0]  pa_we;
     reg  [31:0] pa_wdata;
-    reg  [31:0] pa_rdata;
+    reg  [7:0]  pa_r0, pa_r1, pa_r2, pa_r3;
+    wire [31:0] pa_rdata = {pa_r0, pa_r1, pa_r2, pa_r3};
 
     wire [13:0] pb_addr;
     reg  [31:0] pb_rdata;
 
+    // NO_CHANGE mode on Port A avoids Spartan-6 EN148 async-clock READ_FIRST BRAM errata
     always @(posedge clk_cpu) begin
-        if (pa_we[3]) vram0[pa_addr] <= pa_wdata[31:24];
-        if (pa_we[2]) vram1[pa_addr] <= pa_wdata[23:16];
-        if (pa_we[1]) vram2[pa_addr] <= pa_wdata[15:8];
-        if (pa_we[0]) vram3[pa_addr] <= pa_wdata[7:0];
-        pa_rdata <= {vram0[pa_addr], vram1[pa_addr], vram2[pa_addr], vram3[pa_addr]};
+        if (pa_we[3]) vram0[pa_addr] <= pa_wdata[31:24]; else pa_r0 <= vram0[pa_addr];
+        if (pa_we[2]) vram1[pa_addr] <= pa_wdata[23:16]; else pa_r1 <= vram1[pa_addr];
+        if (pa_we[1]) vram2[pa_addr] <= pa_wdata[15:8];  else pa_r2 <= vram2[pa_addr];
+        if (pa_we[0]) vram3[pa_addr] <= pa_wdata[7:0];   else pa_r3 <= vram3[pa_addr];
     end
 
     always @(posedge pix_clk) begin
@@ -697,6 +698,30 @@ module nimbus_vga (
         end
     end
 
+    // Pipeline stage 2 (breaks BRAM+font -> palette+OSD into two balanced 108 MHz stages)
+    reg       de_s2, hs_s2, vs_s2;
+    reg [3:0] nim_pal_idx_s2;
+    reg       osd_bit_s2;
+    reg [7:0] osd_attr_s2;
+
+    always @(posedge pix_clk or negedge pix_rst_n) begin
+        if (!pix_rst_n) begin
+            de_s2          <= 1'b0;
+            hs_s2          <= 1'b0;
+            vs_s2          <= 1'b0;
+            nim_pal_idx_s2 <= 4'd0;
+            osd_bit_s2     <= 1'b0;
+            osd_attr_s2    <= 8'd0;
+        end else begin
+            de_s2          <= de_s1;
+            hs_s2          <= hs_s1;
+            vs_s2          <= vs_s1;
+            nim_pal_idx_s2 <= nim_pal_idx;
+            osd_bit_s2     <= osd_font_px[3'd7 - osd_fx_s1];
+            osd_attr_s2    <= osd_en_p2 ? osd_pb_cell[15:8] : 8'h00;
+        end
+    end
+
     // Convert 4-bit IGRB {I(3), G(2), R(1), B(0)} -> 24-bit RGB888
     function [23:0] igrb_to_rgb;
         input [3:0] igrb;
@@ -709,18 +734,17 @@ module nimbus_vga (
         end
     endfunction
 
-    wire [3:0]  nim_igrb   = vga_pal[nim_pal_idx];
+    wire [3:0]  nim_igrb   = vga_pal[nim_pal_idx_s2];
     wire [23:0] nim_rgb    = igrb_to_rgb(nim_igrb);
 
-    wire        osd_bit    = osd_font_px[3'd7 - osd_fx_s1];
-    wire        osd_active = osd_en_p2 && (osd_pb_cell[15:8] != 8'h00);
-    wire [23:0] osd_fg_rgb = igrb_to_rgb(osd_pb_cell[11:8]);
-    wire [23:0] osd_bg_rgb = osd_pb_cell[15]
+    wire        osd_active = (osd_attr_s2 != 8'h00);
+    wire [23:0] osd_fg_rgb = igrb_to_rgb(osd_attr_s2[3:0]);
+    wire [23:0] osd_bg_rgb = osd_attr_s2[7]
                              ? {1'b0, nim_rgb[23:17], 1'b0, nim_rgb[15:9], 1'b0, nim_rgb[7:1]} // 50% dim translucency
-                             : igrb_to_rgb({1'b0, osd_pb_cell[14:12]});
-    wire [23:0] final_rgb  = osd_active ? (osd_bit ? osd_fg_rgb : osd_bg_rgb) : nim_rgb;
+                             : igrb_to_rgb({1'b0, osd_attr_s2[6:4]});
+    wire [23:0] final_rgb  = osd_active ? (osd_bit_s2 ? osd_fg_rgb : osd_bg_rgb) : nim_rgb;
 
-    // Stage 2 Output Registers
+    // Stage 3 Output Registers
     always @(posedge pix_clk or negedge pix_rst_n) begin
         if (!pix_rst_n) begin
             vid_hsync <= 1'b0;
@@ -730,12 +754,12 @@ module nimbus_vga (
             vid_g     <= 8'd0;
             vid_b     <= 8'd0;
         end else begin
-            vid_hsync <= hs_s1;
-            vid_vsync <= vs_s1;
-            vid_de    <= de_s1;
-            vid_r     <= de_s1 ? final_rgb[23:16] : 8'd0;
-            vid_g     <= de_s1 ? final_rgb[15:8]  : 8'd0;
-            vid_b     <= de_s1 ? final_rgb[7:0]   : 8'd0;
+            vid_hsync <= hs_s2;
+            vid_vsync <= vs_s2;
+            vid_de    <= de_s2;
+            vid_r     <= de_s2 ? final_rgb[23:16] : 8'd0;
+            vid_g     <= de_s2 ? final_rgb[15:8]  : 8'd0;
+            vid_b     <= de_s2 ? final_rgb[7:0]   : 8'd0;
         end
     end
 

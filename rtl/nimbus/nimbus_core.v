@@ -76,7 +76,13 @@ module nimbus_core (
     output wire [9:0]  dbg_umcs_base
 );
 
-    wire cpu_rst_n = rst_n && !cpu_hold_rst;
+    // Register cpu_hold_rst locally on clk_25 to isolate high-fanout reset from clk_50
+    reg cpu_hold_rst_q;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) cpu_hold_rst_q <= 1'b1;
+        else        cpu_hold_rst_q <= cpu_hold_rst;
+    end
+    wire cpu_rst_n = rst_n && !cpu_hold_rst_q;
 
     // -------------------------------------------------------------------------
     // Exact Bresenham Clock Dividers from 25.000 MHz:

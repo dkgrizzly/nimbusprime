@@ -160,7 +160,7 @@ module g2_video_clkgen (
     DCM_CLKGEN #(
         .CLKFXDV_DIVIDE (2),
         .CLKFX_DIVIDE   (25),
-        .CLKFX_MD_MAX   (3.0),
+        .CLKFX_MD_MAX   (2.16),
         .CLKFX_MULTIPLY (54),
         .CLKIN_PERIOD   (20.000),
         .SPREAD_SPECTRUM("NONE"),
@@ -198,7 +198,7 @@ module g2_video_clkgen (
 
     DCM_SP #(
         .CLKIN_DIVIDE_BY_2     ("FALSE"),
-        .CLKIN_PERIOD          (20.0),
+        .CLKIN_PERIOD          (9.259),
         .CLK_FEEDBACK          ("1X"),
         .CLKOUT_PHASE_SHIFT    ("NONE"),
         .DESKEW_ADJUST         ("SYSTEM_SYNCHRONOUS"),
