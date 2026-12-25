@@ -50,6 +50,7 @@ module nimbus_core (
     input  wire        ext_done,
 
     // External Nimbus Peripheral I/O Bus (for M2 VGA & M3 PSG/FDC/SASI/Mouse/VIA)
+    output wire        periph_io_rd_raw, // Ungated by periph_io_wait (for 0-loop sync BRAM reads)
     output wire        periph_io_rd,
     output wire        periph_io_wr,
     output wire        periph_io_word,
@@ -273,7 +274,9 @@ module nimbus_core (
     wire dec_sio   = (io_addr_any[15:3] == 13'h001E); // $00F0-$00F7
     wire dec_int   = dec_pcb || dec_mcu80 || dec_reg92 || dec_ipc || dec_sio;
 
-    assign periph_io_rd    = io_rd_any && !dec_int;
+    wire        cpu_io_rd_ungated = cpu_rst_n && !cpu_in_reset && !mmu_stall && !dma_busy && !dma_can_start && !pace_stall && biu_ce186 && cpu_iorq && !cpu_wr;
+    assign periph_io_rd_raw = (dma_busy ? dma_io_rd : cpu_io_rd_ungated) && !dec_int;
+    assign periph_io_rd     = io_rd_any && !dec_int;
     assign periph_io_wr    = io_wr_any && !dec_int;
     assign periph_io_word  = io_word_any;
     assign periph_io_addr  = io_addr_any;

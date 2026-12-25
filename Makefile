@@ -67,6 +67,12 @@ NIMBUS_M1_SRCS := \
 	rtl/nimbus/nimbus_mmu_mem.v \
 	rtl/nimbus/nimbus_core.v
 
+NIMBUS_M2_SRCS := \
+	$(NIMBUS_M1_SRCS) \
+	rtl/video/nimbus_osd_font.v \
+	rtl/nimbus/nimbus_vga.v \
+	rtl/boards/g2/dvi_ch7301_tx.v
+
 G2_BOARD_SRCS  := \
 	rtl/boards/g2/g2_clock_reset.v \
 	rtl/boards/g2/g2_video_clkgen.v \
@@ -92,7 +98,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -147,6 +153,19 @@ test-m1-bios-boot: $(BUILD_DIR)
 	$(BUILD_DIR)/obj_m1_boot/Vnimbus_core $(BUILD_DIR)/nimbus_v140d.rom 6000000
 
 test-m1: check-licenses check-privacy test-m1-unit test-m1-bios-boot
+
+test-m2-vga-unit: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_vga_unit.vvp \
+		rtl/video/nimbus_osd_font.v rtl/nimbus/nimbus_vga.v sim/tb/tb_nimbus_vga_unit.v
+	$(VVP) $(BUILD_DIR)/tb_nimbus_vga_unit.vvp
+
+test-m2-verilator: $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -DSIMULATION $(VERILATOR_WARNS) \
+		--Mdir $(BUILD_DIR)/obj_m2_video --top-module nimbus_m2_sim_top \
+		$(NIMBUS_M2_SRCS) sim/tb/nimbus_m2_sim_top.v sim/verilator/tb_nimbus_m2_video.cpp
+	$(BUILD_DIR)/obj_m2_video/Vnimbus_m2_sim_top $(BUILD_DIR)/nimbus_v132f.rom $(BUILD_DIR)/m2_nimbus_1280x1024.ppm
+
+test-m2: check-licenses check-privacy test-m2-vga-unit test-m2-verilator
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

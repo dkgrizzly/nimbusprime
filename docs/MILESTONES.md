@@ -10,7 +10,7 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 | :--- | :--- | :--- |
 | **M0** | Repo Bootstrap, Docs, G2B/G2C Constraints, Reusable G2 RTL, `Hazard3`/`Next186`, Media Validator & G2 Smoke Tests | **Complete (Sim Verified)** |
 | **M1** | Core RTL Nimbus (`Next186` + `nimbus_pcb186` HW DMA0/1 + `$0080` MMU/L1 Cache + `IPC/NVRAM` + `Z80-SIO` + `IRQ`) & Real `v1.32f` BIOS Boot | **Complete (Sim Verified)** |
-| **M2** | Hardware Video Gate Array (`$0000–$0031`, `40 KB` DP-BRAM VRAM) + `1280×1024@60` (`108 MHz`) DVI-I/VGA Scanout & `80×32` HW OSD | Planned |
+| **M2** | Hardware Video Gate Array (`$0000–$0031`, `40 KB` DP-BRAM VRAM) + `1280×1024@60` (`108 MHz`) DVI-I/VGA Scanout & `80×32` HW OSD | **Complete (Sim Verified)** |
 | **M3** | `WD2793` FDC + `SASI/SCSI` HD (`DMA1`), `AY-3-8910` (`WM8750` I2S), Mouse Quadrature, `6522` VIA -> Boot `nimbus-welcome.img` (`v1.32f`/`v1.31a`/`v1.40d`) | Planned |
 | **M4** | Full `Hazard3` Control Plane (`128 MB` DDR2 Calib, `CH7301C`/`WM8750` I2C, SPI `PNRM`/`PNCF`, DDC2 UART KVM + OSD, `USB3300`/`USB2514` HID + FAT32 MSC) | Planned |
 | **M5** | Ethernet Networking (`88E1119R` GMII/MII): TFTP/HTTP Disk & BIOS Loader + `Z80-SIO` Ch B Serial-over-TCP / RM-Net Bridge | Planned |
