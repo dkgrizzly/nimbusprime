@@ -3,7 +3,9 @@
 
 `timescale 1ns / 1ps
 
-module ulpi_hs_hub_model (
+module ulpi_hs_hub_model #(
+    parameter DISK_INIT_HEX = ""
+) (
     input  wire       ulpi_clk,
     input  wire       rst_n,      // USB3300 RESET_N (from ulpi_usb_host usb_rst_n)
     output reg        ulpi_dir = 1'b0,
@@ -301,6 +303,8 @@ module ulpi_hs_hub_model (
         phy_regs[6'h04] = 8'h41;
         phy_regs[6'h0A] = 8'h06;
         for (init_i = 0; init_i < 65536; init_i = init_i + 1) disk_mem[init_i] = 8'h00;
+        if (DISK_INIT_HEX != "")
+            $readmemh(DISK_INIT_HEX, disk_mem);
     end
 
     integer wr_i;

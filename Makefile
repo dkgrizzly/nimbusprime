@@ -84,6 +84,36 @@ NIMBUS_M3_SRCS := \
 	rtl/nimbus/nimbus_sasi_if.v \
 	rtl/nimbus/nimbus_machine.v
 
+CTRL_FW_SRCS := \
+	fw/ctrl/start.S \
+	fw/ctrl/board_init.c \
+	fw/ctrl/spi_flash.c \
+	fw/ctrl/blk_srv.c \
+	fw/ctrl/usb_host.c \
+	fw/ctrl/kvm_osd.c \
+	fw/ctrl/net_eth.c \
+	fw/ctrl/main.c
+
+SOC_SRCS := \
+	$(HAZARD3_SRCS) \
+	$(NIMBUS_M3_SRCS) \
+	rtl/mem/boot_sram.v \
+	rtl/mem/spi_master.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_8b.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/periph/idt_i2c_ctrl.v \
+	rtl/periph/timer_irq.v \
+	rtl/periph/uart_dbg.v \
+	rtl/usb/dp_bram_256x32_cdc.v \
+	rtl/usb/ulpi_usb_host.v \
+	rtl/soc/ddr2_arbiter.v \
+	rtl/soc/nimbus_ahb_bridge.v \
+	rtl/soc/panonimbus_soc.v
+
 G2_BOARD_SRCS  := \
 	rtl/boards/g2/g2_clock_reset.v \
 	rtl/boards/g2/g2_video_clkgen.v \
@@ -109,7 +139,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -197,6 +227,34 @@ test-m3-welcome-boot: $(BUILD_DIR)
 	$(BUILD_DIR)/obj_m3_welcome/Vnimbus_machine $(BUILD_DIR)/nimbus_v140d.rom $(BUILD_DIR)/nimbus_welcome_raw.img $(BUILD_DIR)/m3_welcome_v140d.ppm 85000000
 
 test-m3: check-licenses check-privacy test-m3-unit test-m3-welcome-boot
+
+ctrl-fw: $(BUILD_DIR) $(CTRL_FW_SRCS) fw/ctrl/ctrl.ld fw/ctrl/regs.h
+	$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
+		-Wl,--no-warn-rwx-segments \
+		-Ifw/ctrl -T fw/ctrl/ctrl.ld $(CTRL_FW_SRCS) -lgcc -o $(BUILD_DIR)/ctrl_fw.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/ctrl_fw.elf $(BUILD_DIR)/ctrl_fw.bin
+	$(RV_SIZE) $(BUILD_DIR)/ctrl_fw.elf
+	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/ctrl_fw.hex --words 8192 $(BUILD_DIR)/ctrl_fw.bin
+
+test-m4-soc: ctrl-fw
+	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
+	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) \
+		--Mdir $(BUILD_DIR)/obj_m4_soc --top-module panonimbus_m4_sim_top \
+		$(SOC_SRCS) sim/models/ulpi_hs_hub_model.v \
+		sim/tb/panonimbus_m4_sim_top.v sim/verilator/tb_panonimbus_m4_soc.cpp
+	$(BUILD_DIR)/obj_m4_soc/Vpanonimbus_m4_sim_top
+
+test-m4-g2-elab: ctrl-fw
+	$(VERILATOR) --lint-only --no-timing -DSIMULATION $(VERILATOR_WARNS) -Wno-STMTDLY -Wno-MULTIDRIVEN \
+		$(HAZARD3_INC) --top-module panonimbus_g2_top \
+		$(SOC_SRCS) rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v \
+		rtl/boards/g2/g2_clock_reset.v rtl/boards/g2/g2_video_clkgen.v \
+		rtl/boards/g2/g2_audio_clkgen.v rtl/boards/g2/dvi_ch7301_tx.v \
+		rtl/boards/g2/panonimbus_g2_top.v
+	@echo "PASS: panonimbus_g2_top (G2 Rev B / Rev C) elaborated cleanly!"
+
+test-m4: check-licenses check-privacy test-m4-g2-elab test-m4-soc
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir
