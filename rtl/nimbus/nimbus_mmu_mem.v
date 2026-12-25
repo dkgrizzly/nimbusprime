@@ -159,10 +159,9 @@ module nimbus_mmu_mem (
 
     assign req_stall = clearing || (st != ST_IDLE);
 
-    assign req_rdata = rom_rd_d1    ? rom_dout_cpu  :
-                       unmap_rd_d1  ? 32'hFFFFFFFF  :
-                       cache_hit_d1 ? cache_dout    :
-                                      ext_rdata_lat;
+    assign req_rdata = rom_rd_d1   ? rom_dout_cpu :
+                       unmap_rd_d1 ? 32'hFFFFFFFF :
+                                     ext_rdata_lat;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -217,9 +216,10 @@ module nimbus_mmu_mem (
 
                     ST_TAG_CHK: begin
                         if (!lat_wr && (cache_tag_q == {1'b1, lat_phys[18:12]})) begin
-                            // Cache read hit: cache_dout is already valid for BIU!
-                            cache_hit_d1 <= 1'b1;
-                            st           <= ST_IDLE;
+                            // Cache read hit: latch into stable ext_rdata_lat!
+                            ext_rdata_lat <= cache_dout;
+                            cache_hit_d1  <= 1'b1;
+                            st            <= ST_IDLE;
                         end else begin
                             // Read miss or write-through to external RAM/DDR2
                             ext_req        <= 1'b1;

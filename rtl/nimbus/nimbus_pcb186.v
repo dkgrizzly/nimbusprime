@@ -42,7 +42,8 @@ module nimbus_pcb186 (
     output wire        dma_word,        // 1=16-bit, 0=8-bit
     output wire [19:0] dma_src_addr,
     output wire [19:0] dma_dst_addr,
-    input  wire        dma_ack          // 1-cycle pulse when 1 DMA transfer completes
+    input  wire        dma_ack,         // 1-cycle pulse when 1 DMA transfer completes
+    input  wire        dma_ack_ch       // Channel (0=DMA0, 1=DMA1) latched at transfer start
 );
 
     // -------------------------------------------------------------------------
@@ -297,9 +298,9 @@ module nimbus_pcb186 (
                 end
             end
 
-            // DMA0 / DMA1 transfer completion update
+            // DMA0 / DMA1 transfer completion update (use latched channel, not live DRQ)
             if (dma_ack) begin
-                if (!sel_d1) begin
+                if (!dma_ack_ch) begin
                     d0_tmr_req <= 1'b0;
                     case (d0_con[11:10])
                         2'b01: d0_src <= d0_src + d0_step;

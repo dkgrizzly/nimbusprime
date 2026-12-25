@@ -202,9 +202,15 @@ module nimbus_core (
     // -------------------------------------------------------------------------
     // Hardware DMA0 / DMA1 Bus Master FSM (Arbitrates Memory & I/O with CPU)
     // -------------------------------------------------------------------------
-    wire        dma_req, dma_ch_unused, dma_src_is_mem, dma_dst_is_mem, dma_word;
+    wire        dma_req, dma_ch, dma_src_is_mem, dma_dst_is_mem, dma_word;
     wire [19:0] dma_src_addr, dma_dst_addr;
     reg         dma_ack;
+    reg         dma_act_ch;
+    reg         dma_act_src_mem;
+    reg         dma_act_dst_mem;
+    reg         dma_act_word;
+    reg [19:0]  dma_act_src;
+    reg [19:0]  dma_act_dst;
 
     localparam [2:0]
         DMA_IDLE   = 3'd0,
@@ -215,10 +221,12 @@ module nimbus_core (
 
     reg [2:0]  dma_st;
     reg [15:0] dma_buf;
+    reg [31:0] saved_biu_din;
+    reg        use_saved_din;
     wire       mmu_stall;
 
     wire dma_busy      = (dma_st != DMA_IDLE);
-    wire dma_can_start = !dma_busy && cpu_rst_n && !cpu_in_reset && dma_req && !mmu_stall && !biu_ram_mreq;
+    wire dma_can_start = !dma_busy && !dma_ack && cpu_rst_n && !cpu_in_reset && dma_req && !mmu_stall;
 
     wire pace_stall = pace_8mhz_en && !pace_ce;
     assign biu_ce = cpu_rst_n && !mmu_stall && !periph_io_wait && !dma_busy && !dma_can_start && !pace_stall;
@@ -226,45 +234,45 @@ module nimbus_core (
     // -------------------------------------------------------------------------
     // Memory Bus Mux (CPU BIU vs. Hardware DMA0/DMA1)
     // -------------------------------------------------------------------------
-    wire        dma_mem_rd_req = (dma_st == DMA_RD_REQ) && dma_src_is_mem;
-    wire        dma_mem_wr_req = (dma_st == DMA_WR_REQ) && dma_dst_is_mem;
+    wire        dma_mem_rd_req = (dma_st == DMA_RD_REQ) && dma_act_src_mem;
+    wire        dma_mem_wr_req = (dma_st == DMA_WR_REQ) && dma_act_dst_mem;
 
-    wire [3:0]  dma_wmask_calc = dma_word
-                                 ? (dma_dst_addr[1] ? 4'b1100 : 4'b0011)
-                                 : (4'b0001 << dma_dst_addr[1:0]);
-    wire [31:0] dma_wdata_calc = dma_word
+    wire [3:0]  dma_wmask_calc = dma_act_word
+                                 ? (dma_act_dst[1] ? 4'b1100 : 4'b0011)
+                                 : (4'b0001 << dma_act_dst[1:0]);
+    wire [31:0] dma_wdata_calc = dma_act_word
                                  ? {dma_buf, dma_buf}
                                  : {dma_buf[7:0], dma_buf[7:0], dma_buf[7:0], dma_buf[7:0]};
 
     wire        mmu_req_en   = dma_busy ? (dma_mem_rd_req || dma_mem_wr_req) : (biu_ce && biu_ram_mreq);
     wire        mmu_req_wr   = dma_busy ? dma_mem_wr_req : biu_ram_wr;
-    wire [17:0] mmu_req_addr = dma_busy ? (dma_mem_rd_req ? dma_src_addr[19:2] : dma_dst_addr[19:2])
+    wire [17:0] mmu_req_addr = dma_busy ? (dma_mem_rd_req ? dma_act_src[19:2] : dma_act_dst[19:2])
                                         : biu_ram_addr[17:0];
     wire [31:0] mmu_req_wdata= dma_busy ? dma_wdata_calc : biu_ram_dout;
     wire [3:0]  mmu_req_wmask= dma_busy ? dma_wmask_calc : biu_ram_wmask;
     wire [31:0] mmu_req_rdata;
 
-    assign biu_ram_din = mmu_req_rdata;
+    assign biu_ram_din = use_saved_din ? saved_biu_din : mmu_req_rdata;
 
     wire [15:0] dma_mem_rdata16 =
-        (dma_src_addr[1:0] == 2'b00) ? mmu_req_rdata[15:0] :
-        (dma_src_addr[1:0] == 2'b01) ? {8'h00, mmu_req_rdata[15:8]} :
-        (dma_src_addr[1:0] == 2'b10) ? mmu_req_rdata[31:16] :
-                                       {8'h00, mmu_req_rdata[31:24]};
+        (dma_act_src[1:0] == 2'b00) ? mmu_req_rdata[15:0] :
+        (dma_act_src[1:0] == 2'b01) ? {8'h00, mmu_req_rdata[15:8]} :
+        (dma_act_src[1:0] == 2'b10) ? mmu_req_rdata[31:16] :
+                                      {8'h00, mmu_req_rdata[31:24]};
 
     // -------------------------------------------------------------------------
     // Unified I/O Bus (CPU IORQ vs. Hardware DMA0/DMA1 I/O transfers)
     // -------------------------------------------------------------------------
     wire        cpu_io_strobe = cpu_ce && !cpu_in_reset && cpu_iorq;
-    wire        dma_io_rd     = (dma_st == DMA_RD_REQ) && !dma_src_is_mem;
-    wire        dma_io_wr     = (dma_st == DMA_WR_REQ) && !dma_dst_is_mem;
+    wire        dma_io_rd     = (dma_st == DMA_RD_REQ) && !dma_act_src_mem;
+    wire        dma_io_wr     = (dma_st == DMA_WR_REQ) && !dma_act_dst_mem;
 
-    wire        io_rd_any     = dma_busy ? dma_io_rd : (cpu_io_strobe && !cpu_wr);
-    wire        io_wr_any     = dma_busy ? dma_io_wr : (cpu_io_strobe &&  cpu_wr);
-    wire        io_word_any   = dma_busy ? dma_word  : cpu_word;
-    wire [15:0] io_addr_any   = dma_busy ? (dma_io_rd ? dma_src_addr[15:0] : dma_dst_addr[15:0])
+    wire        io_rd_any     = dma_busy ? dma_io_rd    : (cpu_io_strobe && !cpu_wr);
+    wire        io_wr_any     = dma_busy ? dma_io_wr    : (cpu_io_strobe &&  cpu_wr);
+    wire        io_word_any   = dma_busy ? dma_act_word : cpu_word;
+    wire [15:0] io_addr_any   = dma_busy ? (dma_io_rd ? dma_act_src[15:0] : dma_act_dst[15:0])
                                          : cpu_addr[15:0];
-    wire [15:0] io_wdata_any  = dma_busy ? dma_buf   : cpu_dout;
+    wire [15:0] io_wdata_any  = dma_busy ? dma_buf      : cpu_dout;
 
     // Internal Nimbus I/O Port Decode
     wire dec_pcb   = (io_addr_any[15:8] == 8'hFF);
@@ -322,13 +330,14 @@ module nimbus_core (
         .rom_base_a19_10 (rom_base_a19_10),
         .esc_trap        (pcb_esc_trap),
         .dma_req         (dma_req),
-        .dma_ch          (dma_ch_unused),
+        .dma_ch          (dma_ch),
         .dma_src_is_mem  (dma_src_is_mem),
         .dma_dst_is_mem  (dma_dst_is_mem),
         .dma_word        (dma_word),
         .dma_src_addr    (dma_src_addr),
         .dma_dst_addr    (dma_dst_addr),
-        .dma_ack         (dma_ack)
+        .dma_ack         (dma_ack),
+        .dma_ack_ch      (dma_act_ch)
     );
 
     nimbus_mmu_mem u_mmu (
@@ -440,36 +449,65 @@ module nimbus_core (
     // -------------------------------------------------------------------------
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            dma_st  <= DMA_IDLE;
-            dma_buf <= 16'd0;
-            dma_ack <= 1'b0;
+            dma_st          <= DMA_IDLE;
+            dma_buf         <= 16'd0;
+            dma_ack         <= 1'b0;
+            dma_act_ch      <= 1'b0;
+            dma_act_src_mem <= 1'b0;
+            dma_act_dst_mem <= 1'b0;
+            dma_act_word    <= 1'b0;
+            dma_act_src     <= 20'd0;
+            dma_act_dst     <= 20'd0;
+            saved_biu_din   <= 32'd0;
+            use_saved_din   <= 1'b0;
         end else if (!cpu_rst_n) begin
-            dma_st  <= DMA_IDLE;
-            dma_buf <= 16'd0;
-            dma_ack <= 1'b0;
+            dma_st          <= DMA_IDLE;
+            dma_buf         <= 16'd0;
+            dma_ack         <= 1'b0;
+            dma_act_ch      <= 1'b0;
+            dma_act_src_mem <= 1'b0;
+            dma_act_dst_mem <= 1'b0;
+            dma_act_word    <= 1'b0;
+            dma_act_src     <= 20'd0;
+            dma_act_dst     <= 20'd0;
+            saved_biu_din   <= 32'd0;
+            use_saved_din   <= 1'b0;
         end else begin
             dma_ack <= 1'b0;
+            if (biu_ce)
+                use_saved_din <= 1'b0;
             case (dma_st)
                 DMA_IDLE: begin
-                    if (dma_can_start)
-                        dma_st <= DMA_RD_REQ;
+                    if (dma_can_start) begin
+                        if (!use_saved_din) begin
+                            saved_biu_din <= mmu_req_rdata;
+                            use_saved_din <= 1'b1;
+                        end
+                        dma_act_ch      <= dma_ch;
+                        dma_act_src_mem <= dma_src_is_mem;
+                        dma_act_dst_mem <= dma_dst_is_mem;
+                        dma_act_word    <= dma_word;
+                        dma_act_src     <= dma_src_addr;
+                        dma_act_dst     <= dma_dst_addr;
+                        dma_st          <= DMA_RD_REQ;
+                    end
                 end
                 DMA_RD_REQ: begin
-                    if (dma_src_is_mem) begin
+                    if (dma_act_src_mem) begin
                         dma_st <= DMA_RD_CAP;
                     end else if (!periph_io_wait) begin
-                        dma_buf <= dma_word ? io_rdata_mux : {8'h00, io_rdata_mux[7:0]};
+                        dma_buf <= dma_act_word ? io_rdata_mux : {8'h00, io_rdata_mux[7:0]};
                         dma_st  <= DMA_WR_REQ;
                     end
                 end
                 DMA_RD_CAP: begin
                     if (!mmu_stall) begin
-                        dma_buf <= dma_word ? dma_mem_rdata16 : {8'h00, dma_mem_rdata16[7:0]};
+                        dma_buf <= dma_act_word ? dma_mem_rdata16 : {8'h00, dma_mem_rdata16[7:0]};
                         dma_st  <= DMA_WR_REQ;
                     end
                 end
                 DMA_WR_REQ: begin
-                    if (dma_dst_is_mem) begin
+                    if (dma_act_dst_mem) begin
                         dma_st <= DMA_WR_FIN;
                     end else if (!periph_io_wait) begin
                         dma_ack <= 1'b1;

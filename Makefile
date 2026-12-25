@@ -73,6 +73,17 @@ NIMBUS_M2_SRCS := \
 	rtl/nimbus/nimbus_vga.v \
 	rtl/boards/g2/dvi_ch7301_tx.v
 
+NIMBUS_M3_SRCS := \
+	$(NIMBUS_M1_SRCS) \
+	rtl/video/nimbus_osd_font.v \
+	rtl/nimbus/nimbus_vga.v \
+	rtl/nimbus/nimbus_ay8910.v \
+	rtl/nimbus/nimbus_mouse_js.v \
+	rtl/nimbus/nimbus_via6522.v \
+	rtl/nimbus/nimbus_fdc_if.v \
+	rtl/nimbus/nimbus_sasi_if.v \
+	rtl/nimbus/nimbus_machine.v
+
 G2_BOARD_SRCS  := \
 	rtl/boards/g2/g2_clock_reset.v \
 	rtl/boards/g2/g2_video_clkgen.v \
@@ -98,7 +109,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -166,6 +177,26 @@ test-m2-verilator: $(BUILD_DIR)
 	$(BUILD_DIR)/obj_m2_video/Vnimbus_m2_sim_top $(BUILD_DIR)/nimbus_v132f.rom $(BUILD_DIR)/m2_nimbus_1280x1024.ppm
 
 test-m2: check-licenses check-privacy test-m2-vga-unit test-m2-verilator
+
+test-m3-unit: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m3_unit.vvp \
+		rtl/nimbus/nimbus_ay8910.v \
+		rtl/nimbus/nimbus_mouse_js.v \
+		rtl/nimbus/nimbus_via6522.v \
+		rtl/nimbus/nimbus_fdc_if.v \
+		rtl/nimbus/nimbus_sasi_if.v \
+		sim/tb/tb_nimbus_m3_unit.v
+	$(VVP) $(BUILD_DIR)/tb_nimbus_m3_unit.vvp
+
+test-m3-welcome-boot: $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -O3 -CFLAGS "-O3" -DSIMULATION $(VERILATOR_WARNS) \
+		--Mdir $(BUILD_DIR)/obj_m3_welcome --top-module nimbus_machine \
+		$(NIMBUS_M3_SRCS) sim/verilator/tb_nimbus_m3_welcome.cpp
+	$(BUILD_DIR)/obj_m3_welcome/Vnimbus_machine $(BUILD_DIR)/nimbus_v132f.rom $(BUILD_DIR)/nimbus_welcome_raw.img $(BUILD_DIR)/m3_welcome_v132f.ppm 85000000
+	$(BUILD_DIR)/obj_m3_welcome/Vnimbus_machine $(BUILD_DIR)/nimbus_v131a.rom $(BUILD_DIR)/nimbus_welcome_raw.img $(BUILD_DIR)/m3_welcome_v131a.ppm 85000000
+	$(BUILD_DIR)/obj_m3_welcome/Vnimbus_machine $(BUILD_DIR)/nimbus_v140d.rom $(BUILD_DIR)/nimbus_welcome_raw.img $(BUILD_DIR)/m3_welcome_v140d.ppm 85000000
+
+test-m3: check-licenses check-privacy test-m3-unit test-m3-welcome-boot
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

@@ -93,7 +93,7 @@ module tb_nimbus_m1_unit;
         .rom_base_a19_10(pcb_rom_base), .esc_trap(pcb_esc_trap),
         .dma_req(pcb_dma_req), .dma_ch(pcb_dma_ch), .dma_src_is_mem(pcb_dma_sm),
         .dma_dst_is_mem(pcb_dma_dm), .dma_word(pcb_dma_w),
-        .dma_src_addr(pcb_dma_src), .dma_dst_addr(pcb_dma_dst), .dma_ack(pcb_dma_ack)
+        .dma_src_addr(pcb_dma_src), .dma_dst_addr(pcb_dma_dst), .dma_ack(pcb_dma_ack), .dma_ack_ch(pcb_dma_ch)
     );
 
     // ---- 3. Test nimbus_mmu_mem ($0080 banking + 64K ROM + 16K L1 Cache) ----
