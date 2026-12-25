@@ -13,7 +13,7 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 | **M2** | Hardware Video Gate Array (`$0000–$0031`, `40 KB` DP-BRAM VRAM) + `1280×1024@60` (`108 MHz`) DVI-I/VGA Scanout & `80×32` HW OSD | **Complete (Sim Verified)** |
 | **M3** | `WD2793` FDC + `SASI/SCSI` HD (`DMA1`), `AY-3-8910` (`WM8750` I2S), Mouse Quadrature, `6522` VIA -> Boot `nimbus-welcome.img` (`v1.32f`/`v1.31a`/`v1.40d`) | **Complete (Sim Verified)** |
 | **M4** | Full `Hazard3` Control Plane (`128 MB` DDR2 Calib, `CH7301C`/`WM8750` I2C, SPI `PNRM`/`PNCF`, DDC2 UART KVM + OSD, `USB3300`/`USB2514` HID + FAT32 MSC) | **Complete (Sim Verified)** |
-| **M5** | Ethernet Networking (`88E1119R` GMII/MII): TFTP/HTTP Disk & BIOS Loader + `Z80-SIO` Ch B Serial-over-TCP / RM-Net Bridge | Planned |
+| **M5** | Ethernet Networking (`88E1119R` GMII/MII): TFTP/HTTP Disk & BIOS Loader + `Z80-SIO` Ch B Serial-over-TCP / RM-Net Bridge | **Complete (Sim Verified)** |
 | **M6** | Xilinx ISE 14.7 Timing Closure (`0` Errors on `BOARD=g2b` & `BOARD=g2c`), `pano_ldr` MultiBoot Flash Packaging & Hardware Bring-Up | Planned |
 
 ---

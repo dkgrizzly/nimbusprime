@@ -139,7 +139,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 test-m5-eth test-m5 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -255,6 +255,17 @@ test-m4-g2-elab: ctrl-fw
 	@echo "PASS: panonimbus_g2_top (G2 Rev B / Rev C) elaborated cleanly!"
 
 test-m4: check-licenses check-privacy test-m4-g2-elab test-m4-soc
+
+test-m5-eth: ctrl-fw
+	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
+	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) \
+		--Mdir $(BUILD_DIR)/obj_m5_eth --top-module panonimbus_m4_sim_top \
+		$(SOC_SRCS) sim/models/ulpi_hs_hub_model.v \
+		sim/tb/panonimbus_m4_sim_top.v sim/verilator/tb_panonimbus_m5_eth.cpp
+	$(BUILD_DIR)/obj_m5_eth/Vpanonimbus_m4_sim_top
+
+test-m5: check-licenses check-privacy test-m5-eth
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

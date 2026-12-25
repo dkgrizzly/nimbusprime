@@ -63,11 +63,14 @@ void kvm_osd_redraw(void)
     osd_puts_at(11u, 12u, "USB   : ", bg);
     osd_puts_at(11u, 20u, g_pn.usb_ready ? (g_pn.usb_msc_ok ? "HS Hub + MSC" : "HS Hub Ready") : "No Device", hi);
 
+    osd_puts_at(12u, 12u, "Net   : ", bg);
+    osd_puts_at(12u, 20u, g_pn.eth_link ? "192.0.2.186 (TFTP/HTTP/SIOB)" : "Down", hi);
+
     uint32_t csip = NMB_DBG_CSIP;
-    osd_puts_at(12u, 12u, "CS:IP : ", bg);
-    osd_puthex16(12u, 20u, (uint16_t)(csip >> 16), hi);
-    osd_put_cell(12u, 24u, ':', hi);
-    osd_puthex16(12u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
+    osd_puts_at(13u, 12u, "CS:IP : ", bg);
+    osd_puthex16(13u, 20u, (uint16_t)(csip >> 16), hi);
+    osd_put_cell(13u, 24u, ':', hi);
+    osd_puthex16(13u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
 
     osd_puts_at(14u, 12u, "Keys (~cmd on UART / F12 on USB):", bg);
     osd_puts_at(15u, 12u, "  ~m Toggle OSD   ~1/2/3 BIOS Slot   ~t 8MHz/Turbo", hi);
