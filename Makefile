@@ -58,6 +58,15 @@ NEXT186_SRCS   := \
 	rtl/third_party/next186/Next186_CPU.v \
 	rtl/third_party/next186/Next186_BIU_2T_delayread.v
 
+NIMBUS_M1_SRCS := \
+	$(NEXT186_SRCS) \
+	rtl/nimbus/nimbus_pcb186.v \
+	rtl/nimbus/nimbus_irq_ctrl.v \
+	rtl/nimbus/nimbus_ipc.v \
+	rtl/nimbus/nimbus_sio.v \
+	rtl/nimbus/nimbus_mmu_mem.v \
+	rtl/nimbus/nimbus_core.v
+
 G2_BOARD_SRCS  := \
 	rtl/boards/g2/g2_clock_reset.v \
 	rtl/boards/g2/g2_video_clkgen.v \
@@ -79,11 +88,11 @@ G2_BOARD_SRCS  := \
 	rtl/usb/dp_bram_256x32_cdc.v \
 	rtl/usb/ulpi_usb_host.v
 
-VERILATOR_WARNS := -Wno-WIDTH -Wno-UNUSED -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
+VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-CASEINCOMPLETE \
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -118,6 +127,26 @@ test-cores-lint:
 	$(VERILATOR) --lint-only -DSIMULATION $(VERILATOR_WARNS) --top-module g2_video_clkgen rtl/boards/g2/g2_video_clkgen.v
 
 test-m0: check-licenses check-privacy test-smoke-g2 test-cores-lint
+
+test-m1-unit: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m1_unit.vvp \
+		rtl/nimbus/nimbus_pcb186.v \
+		rtl/nimbus/nimbus_irq_ctrl.v \
+		rtl/nimbus/nimbus_ipc.v \
+		rtl/nimbus/nimbus_sio.v \
+		rtl/nimbus/nimbus_mmu_mem.v \
+		sim/tb/tb_nimbus_m1_unit.v
+	$(VVP) $(BUILD_DIR)/tb_nimbus_m1_unit.vvp
+
+test-m1-bios-boot: $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -DSIMULATION $(VERILATOR_WARNS) \
+		--Mdir $(BUILD_DIR)/obj_m1_boot --top-module nimbus_core \
+		$(NIMBUS_M1_SRCS) sim/verilator/tb_nimbus_m1_boot.cpp
+	$(BUILD_DIR)/obj_m1_boot/Vnimbus_core $(BUILD_DIR)/nimbus_v132f.rom 2500000
+	$(BUILD_DIR)/obj_m1_boot/Vnimbus_core $(BUILD_DIR)/nimbus_v131a.rom 2500000
+	$(BUILD_DIR)/obj_m1_boot/Vnimbus_core $(BUILD_DIR)/nimbus_v140d.rom 6000000
+
+test-m1: check-licenses check-privacy test-m1-unit test-m1-bios-boot
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir
