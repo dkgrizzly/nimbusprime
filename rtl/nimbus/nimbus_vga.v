@@ -8,7 +8,9 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_vga (
+module nimbus_vga #(
+    parameter integer OSD_COMPACT = 0 // 0 = 80x32 (4 RAMB16), 1 = 80x25 (2 RAMB16, G1)
+) (
     // Port A: Nimbus CPU I/O Domain (clk_25 = 25.000 MHz)
     input  wire        clk_cpu,
     input  wire        rst_n,
@@ -70,20 +72,44 @@ module nimbus_vga (
     end
 
     // -------------------------------------------------------------------------
-    // Dual-Port 80x32 OSD Character Buffer (2560 x 16-bit -> 4096 x 16 = 4x RAMB16)
+    // Dual-Port OSD Character Buffer
+    //   OSD_COMPACT=0: 80x32 (2560 x 16-bit -> 4096 x 16 = 4x RAMB16)
+    //   OSD_COMPACT=1: 80x25 (2000 x 16-bit -> 2048 x 16 = 2x RAMB16)
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) reg [15:0] osd_ram [0:4095];
     wire [11:0] osd_pb_addr;
-    reg  [15:0] osd_pb_cell;
+    wire [15:0] osd_pb_cell;
 
-    always @(posedge osd_clk) begin
-        if (osd_wr)
-            osd_ram[osd_addr] <= osd_wdata;
-    end
+    generate
+        if (OSD_COMPACT == 0) begin : gen_osd_full
+            (* ram_style = "block" *) reg [15:0] osd_ram [0:4095];
+            reg [15:0] osd_pb_cell_r;
 
-    always @(posedge pix_clk) begin
-        osd_pb_cell <= osd_ram[osd_pb_addr];
-    end
+            always @(posedge osd_clk) begin
+                if (osd_wr)
+                    osd_ram[osd_addr] <= osd_wdata;
+            end
+
+            always @(posedge pix_clk) begin
+                osd_pb_cell_r <= osd_ram[osd_pb_addr];
+            end
+
+            assign osd_pb_cell = osd_pb_cell_r;
+        end else begin : gen_osd_compact
+            (* ram_style = "block" *) reg [15:0] osd_ram [0:2047];
+            reg [15:0] osd_pb_cell_r;
+
+            always @(posedge osd_clk) begin
+                if (osd_wr && !osd_addr[11])
+                    osd_ram[osd_addr[10:0]] <= osd_wdata;
+            end
+
+            always @(posedge pix_clk) begin
+                osd_pb_cell_r <= osd_ram[osd_pb_addr[10:0]];
+            end
+
+            assign osd_pb_cell = osd_pb_cell_r;
+        end
+    endgenerate
 
     // -------------------------------------------------------------------------
     // VGA Registers & Palette (clk_cpu domain)
@@ -623,35 +649,40 @@ module nimbus_vga (
     wire [5:0]  nim_wx_s0   = h_cnt[10:5];    // / 32 -> 0..39 (identical for 80-col & 40-col!)
     assign pb_addr          = in_nim_y_s0 ? (row_base(nim_y_s0) + {8'd0, nim_wx_s0}) : 14'd0;
 
-    // OSD 80x32 cell address: row = v_cnt[9:5] (0..31), col = h_cnt[10:4] (0..79)
+    // OSD 80x32 (or compact 80x25) cell address: row = v_cnt[9:5], col = h_cnt[10:4]
     wire [4:0] osd_row_s0 = v_cnt[9:5];
     wire [6:0] osd_col_s0 = h_cnt[10:4];
+    wire       osd_in_rows_s0 = (OSD_COMPACT == 0) ? 1'b1 : (osd_row_s0 < 5'd25);
     // row * 80 = (row << 6) + (row << 4)
-    assign osd_pb_addr    = ({1'b0, osd_row_s0, 6'd0}) + ({3'd0, osd_row_s0, 4'd0}) + {5'd0, osd_col_s0};
+    assign osd_pb_addr    = osd_in_rows_s0
+                            ? (({1'b0, osd_row_s0, 6'd0}) + ({3'd0, osd_row_s0, 4'd0}) + {5'd0, osd_col_s0})
+                            : 12'd0;
 
     // Pipeline stage 1 (aligned with pb_rdata & osd_pb_cell)
-    reg        de_s1, hs_s1, vs_s1, in_nim_s1;
+    reg        de_s1, hs_s1, vs_s1, in_nim_s1, osd_in_rows_s1;
     reg [4:0]  h_sub_s1; // h_cnt[4:0]
     reg [2:0]  osd_fy_s1;
     reg [2:0]  osd_fx_s1;
 
     always @(posedge pix_clk or negedge pix_rst_n) begin
         if (!pix_rst_n) begin
-            de_s1     <= 1'b0;
-            hs_s1     <= 1'b0;
-            vs_s1     <= 1'b0;
-            in_nim_s1 <= 1'b0;
-            h_sub_s1  <= 5'd0;
-            osd_fy_s1 <= 3'd0;
-            osd_fx_s1 <= 3'd0;
+            de_s1          <= 1'b0;
+            hs_s1          <= 1'b0;
+            vs_s1          <= 1'b0;
+            in_nim_s1      <= 1'b0;
+            osd_in_rows_s1 <= 1'b0;
+            h_sub_s1       <= 5'd0;
+            osd_fy_s1      <= 3'd0;
+            osd_fx_s1      <= 3'd0;
         end else begin
-            de_s1     <= (h_cnt < H_ACTIVE) && (v_cnt < V_ACTIVE);
-            hs_s1     <= (h_cnt >= H_SS) && (h_cnt < H_SE);
-            vs_s1     <= (v_cnt >= V_SS) && (v_cnt < V_SE);
-            in_nim_s1 <= in_nim_y_s0;
-            h_sub_s1  <= h_cnt[4:0];
-            osd_fy_s1 <= v_cnt[4:2]; // 32px cell height / 4 -> 8 font rows
-            osd_fx_s1 <= h_cnt[3:1]; // 16px cell width  / 2 -> 8 font cols
+            de_s1          <= (h_cnt < H_ACTIVE) && (v_cnt < V_ACTIVE);
+            hs_s1          <= (h_cnt >= H_SS) && (h_cnt < H_SE);
+            vs_s1          <= (v_cnt >= V_SS) && (v_cnt < V_SE);
+            in_nim_s1      <= in_nim_y_s0;
+            osd_in_rows_s1 <= osd_in_rows_s0;
+            h_sub_s1       <= h_cnt[4:0];
+            osd_fy_s1      <= v_cnt[4:2]; // 32px cell height / 4 -> 8 font rows
+            osd_fx_s1      <= h_cnt[3:1]; // 16px cell width  / 2 -> 8 font cols
         end
     end
 
@@ -718,7 +749,7 @@ module nimbus_vga (
             vs_s2          <= vs_s1;
             nim_pal_idx_s2 <= nim_pal_idx;
             osd_bit_s2     <= osd_font_px[3'd7 - osd_fx_s1];
-            osd_attr_s2    <= osd_en_p2 ? osd_pb_cell[15:8] : 8'h00;
+            osd_attr_s2    <= (osd_en_p2 && osd_in_rows_s1) ? osd_pb_cell[15:8] : 8'h00;
         end
     end
 

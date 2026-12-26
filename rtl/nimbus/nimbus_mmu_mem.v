@@ -4,7 +4,10 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_mmu_mem (
+module nimbus_mmu_mem #(
+    parameter integer BIOS_IN_EXT  = 0,  // 1 = BIOS ROM lives in external RAM @ 0x180000 (0 BRAM)
+    parameter integer L1_ADDR_BITS = 12  // 12 = 16 KB (10 BRAM), 10 = 4 KB (3 BRAM)
+) (
     input  wire        clk,             // 25.000 MHz Nimbus clock
     input  wire        rst_n,
 
@@ -47,22 +50,37 @@ module nimbus_mmu_mem (
 
     // -------------------------------------------------------------------------
     // 64 KB Dual-Port BIOS ROM BRAM (16384 x 32-bit = 32 x RAMB16)
+    // When BIOS_IN_EXT=1, BIOS ROM resides in external LPDDR at 0x180000..0x18FFFF
+    // and is read-only cached through the L1 cache (0 BRAM).
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) reg [31:0] bios_rom [0:16383];
-    reg [31:0] rom_dout_cpu;
+    wire [31:0] rom_dout_cpu;
 
-    always @(posedge clk) begin
-        if (req_en)
-            rom_dout_cpu <= bios_rom[req_dword_addr[13:0]];
-    end
+    generate
+        if (BIOS_IN_EXT == 0) begin : gen_bios_bram
+            (* ram_style = "block" *) reg [31:0] bios_rom [0:16383];
+            reg [31:0] rom_dout_cpu_r;
+            reg [31:0] host_rom_rdata_r;
 
-    always @(posedge clk) begin
-        if (host_rom_en) begin
-            if (host_rom_wr)
-                bios_rom[host_rom_addr] <= host_rom_wdata;
-            host_rom_rdata <= bios_rom[host_rom_addr];
+            always @(posedge clk) begin
+                if (req_en)
+                    rom_dout_cpu_r <= bios_rom[req_dword_addr[13:0]];
+            end
+
+            always @(posedge clk) begin
+                if (host_rom_en) begin
+                    if (host_rom_wr)
+                        bios_rom[host_rom_addr] <= host_rom_wdata;
+                    host_rom_rdata_r <= bios_rom[host_rom_addr];
+                end
+            end
+
+            assign rom_dout_cpu = rom_dout_cpu_r;
+            always @(*) host_rom_rdata = host_rom_rdata_r;
+        end else begin : gen_bios_ext
+            assign rom_dout_cpu = 32'hFFFFFFFF;
+            always @(*) host_rom_rdata = 32'hFFFFFFFF;
         end
-    end
+    endgenerate
 
     // -------------------------------------------------------------------------
     // Port $0080 Address Translation
@@ -74,7 +92,7 @@ module nimbus_mmu_mem (
     always @(*) begin
         unmapped = 1'b0;
         if (in_rom) begin
-            phys_dword = {5'b10000, req_dword_addr[13:0]};
+            phys_dword = {5'b11000, req_dword_addr[13:0]}; // Ext RAM BIOS @ 0x180000..0x18FFFF
         end else begin
             case (mcu80_rdata[4:0])
                 5'h07: begin
@@ -106,11 +124,16 @@ module nimbus_mmu_mem (
     end
 
     // -------------------------------------------------------------------------
-    // 16 KB Direct-Mapped Write-Through L1 Cache (4096 x 32-bit, 8+2 RAMB16)
-    // Index = phys_dword[11:0], Tag = phys_dword[18:12] (7 bits + 1 valid bit = 8 bits)
+    // Direct-Mapped Write-Through L1 Cache
+    //   Default L1_ADDR_BITS=12 -> 16 KB (4096 x 32-bit, 8+2 RAMB16)
+    //   G1      L1_ADDR_BITS=10 ->  4 KB (1024 x 32-bit, 2+1 RAMB16)
+    // Index = phys_dword[L1_ADDR_BITS-1:0], Tag = phys_dword[18:L1_ADDR_BITS] + 1 valid bit
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) reg [31:0] cache_data [0:4095];
-    (* ram_style = "block" *) reg [7:0]  cache_tag  [0:4095];
+    localparam integer L1_DEPTH = (1 << L1_ADDR_BITS);
+    localparam integer L1_TAG_W = 19 - L1_ADDR_BITS;
+
+    (* ram_style = "block" *) reg [31:0]       cache_data [0:L1_DEPTH-1];
+    (* ram_style = "block" *) reg [L1_TAG_W:0]   cache_tag  [0:L1_DEPTH-1];
 
     localparam [1:0]
         ST_IDLE      = 2'd0,
@@ -118,31 +141,33 @@ module nimbus_mmu_mem (
         ST_EXT_WAIT  = 2'd2,
         ST_RESP_DONE = 2'd3;
 
-    reg [1:0]  st;
-    reg [18:0] lat_phys;
-    reg        lat_wr;
-    reg [31:0] lat_wdata;
-    reg [3:0]  lat_wmask;
-    reg [31:0] cache_dout;
-    reg [7:0]  cache_tag_q;
-    reg [31:0] ext_rdata_lat;
-    reg        rom_rd_d1;
-    reg        unmap_rd_d1;
-    reg        cache_hit_d1;
+    reg [1:0]        st;
+    reg [18:0]       lat_phys;
+    reg              lat_wr;
+    reg [31:0]       lat_wdata;
+    reg [3:0]        lat_wmask;
+    reg [31:0]       cache_dout;
+    reg [L1_TAG_W:0] cache_tag_q;
+    reg [31:0]       ext_rdata_lat;
+    reg              rom_rd_d1;
+    reg              unmap_rd_d1;
+    reg              cache_hit_d1;
 
-    // Cache clear counter on reset (4096 cycles or fast valid reset)
-    reg [12:0] clr_idx;
-    wire       clearing = !clr_idx[12];
+    // Cache clear counter on reset (L1_DEPTH cycles)
+    reg [L1_ADDR_BITS:0] clr_idx;
+    wire                 clearing = !clr_idx[L1_ADDR_BITS];
 
-    wire [11:0] c_idx = clearing ? clr_idx[11:0] :
-                        host_inv_en ? host_inv_idx :
-                        (st == ST_IDLE) ? phys_dword[11:0] : lat_phys[11:0];
+    wire [L1_ADDR_BITS-1:0] c_idx = clearing ? clr_idx[L1_ADDR_BITS-1:0] :
+                                    host_inv_en ? host_inv_idx[L1_ADDR_BITS-1:0] :
+                                    (st == ST_IDLE) ? phys_dword[L1_ADDR_BITS-1:0] :
+                                                      lat_phys[L1_ADDR_BITS-1:0];
 
-    wire cache_we_tag  = clearing || host_inv_en || (st == ST_EXT_WAIT && ext_done && !lat_wr);
-    wire [7:0] new_tag = (clearing || host_inv_en) ? 8'h00 : {1'b1, lat_phys[18:12]};
+    wire cache_we_tag         = clearing || host_inv_en || (st == ST_EXT_WAIT && ext_done && !lat_wr);
+    wire [L1_TAG_W:0] new_tag = (clearing || host_inv_en) ? {(L1_TAG_W+1){1'b0}} :
+                                                            {1'b1, lat_phys[18:L1_ADDR_BITS]};
 
     wire cache_we_data = (st == ST_EXT_WAIT && ext_done && !lat_wr) ||
-                         (st == ST_TAG_CHK && lat_wr && (cache_tag_q == {1'b1, lat_phys[18:12]}));
+                         (st == ST_TAG_CHK && lat_wr && (cache_tag_q == {1'b1, lat_phys[18:L1_ADDR_BITS]}));
 
     wire [31:0] merged_wdata = {
         lat_wmask[3] ? lat_wdata[31:24] : cache_dout[31:24],
@@ -171,7 +196,7 @@ module nimbus_mmu_mem (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             mcu80_rdata   <= 8'h07;
-            clr_idx       <= 13'd0;
+            clr_idx       <= {(L1_ADDR_BITS+1){1'b0}};
             st            <= ST_IDLE;
             lat_phys      <= 19'd0;
             lat_wr        <= 1'b0;
@@ -193,13 +218,18 @@ module nimbus_mmu_mem (
                 mcu80_rdata <= mcu80_wdata;
 
             if (clearing) begin
-                clr_idx <= clr_idx + 13'd1;
+                clr_idx <= clr_idx + {{L1_ADDR_BITS{1'b0}}, 1'b1};
             end else begin
                 case (st)
                     ST_IDLE: begin
                         if (req_en) begin
-                            if (in_rom) begin
+                            if (in_rom && (BIOS_IN_EXT == 0)) begin
                                 rom_rd_d1    <= 1'b1;
+                                unmap_rd_d1  <= 1'b0;
+                                cache_hit_d1 <= 1'b0;
+                            end else if (in_rom && (BIOS_IN_EXT != 0) && req_wr) begin
+                                // Ignore CPU writes to read-only external BIOS ROM
+                                rom_rd_d1    <= 1'b0;
                                 unmap_rd_d1  <= 1'b0;
                                 cache_hit_d1 <= 1'b0;
                             end else if (unmapped) begin
@@ -220,7 +250,7 @@ module nimbus_mmu_mem (
                     end
 
                     ST_TAG_CHK: begin
-                        if (!lat_wr && (cache_tag_q == {1'b1, lat_phys[18:12]})) begin
+                        if (!lat_wr && (cache_tag_q == {1'b1, lat_phys[18:L1_ADDR_BITS]})) begin
                             // Cache read hit: latch into stable ext_rdata_lat!
                             ext_rdata_lat <= cache_dout;
                             cache_hit_d1  <= 1'b1;

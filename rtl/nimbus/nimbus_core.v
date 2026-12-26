@@ -6,7 +6,10 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_core (
+module nimbus_core #(
+    parameter integer BIOS_IN_EXT  = 0,
+    parameter integer L1_ADDR_BITS = 12
+) (
     input  wire        clk,             // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
     input  wire        cpu_hold_rst,    // Hazard3 holds 80186 in reset while loading BIOS
@@ -403,7 +406,10 @@ module nimbus_core (
         .dma_ack_ch      (dma_act_ch)
     );
 
-    nimbus_mmu_mem u_mmu (
+    nimbus_mmu_mem #(
+        .BIOS_IN_EXT  (BIOS_IN_EXT),
+        .L1_ADDR_BITS (L1_ADDR_BITS)
+    ) u_mmu (
         .clk             (clk),
         .rst_n           (rst_n),
         .mcu80_wr        (io_wr_any && dec_mcu80),

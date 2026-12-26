@@ -297,6 +297,15 @@ test-m7-soc: ctrl-fw
 
 test-m7: check-licenses check-privacy test-m7-unit test-m7-soc
 
+test-m8-g1-core: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m8_g1_core.vvp \
+		rtl/nimbus/nimbus_mmu_mem.v \
+		rtl/video/nimbus_osd_font.v \
+		rtl/nimbus/nimbus_vga.v \
+		rtl/nimbus/nimbus_ay8910.v \
+		sim/tb/tb_nimbus_m8_g1_core.v
+	$(VVP) $(BUILD_DIR)/tb_nimbus_m8_g1_core.vvp
+
 G2_SYNTH_SRCS := \
 	$(SOC_SRCS) \
 	rtl/mem/ddr2_phy_s6.v \

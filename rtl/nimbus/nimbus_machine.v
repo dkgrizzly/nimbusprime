@@ -6,7 +6,12 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_machine (
+module nimbus_machine #(
+    parameter integer BIOS_IN_EXT  = 0,
+    parameter integer L1_ADDR_BITS = 12,
+    parameter integer OSD_COMPACT  = 0,
+    parameter integer MCLK_USB_12M = 0
+) (
     input  wire        clk_cpu,          // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
     input  wire        cpu_hold_rst,
@@ -202,7 +207,10 @@ module nimbus_machine (
         else                         periph_rdata_mux = 16'hFFFF;
     end
 
-    nimbus_core u_core (
+    nimbus_core #(
+        .BIOS_IN_EXT  (BIOS_IN_EXT),
+        .L1_ADDR_BITS (L1_ADDR_BITS)
+    ) u_core (
         .clk                 (clk_cpu),
         .rst_n               (rst_n),
         .cpu_hold_rst        (cpu_hold_rst),
@@ -271,7 +279,9 @@ module nimbus_machine (
         .dbg_umcs_base       (unused_umcs)
     );
 
-    nimbus_vga u_vga (
+    nimbus_vga #(
+        .OSD_COMPACT (OSD_COMPACT)
+    ) u_vga (
         .clk_cpu        (clk_cpu),
         .rst_n          (rst_n),
         .io_rd_raw      (periph_io_rd_raw && sel_vga),
@@ -322,7 +332,9 @@ module nimbus_machine (
         .host_rtc_date_r (host_rtc_date_r)
     );
 
-    nimbus_ay8910 u_psg (
+    nimbus_ay8910 #(
+        .MCLK_USB_12M (MCLK_USB_12M)
+    ) u_psg (
         .clk_cpu            (clk_cpu),
         .rst_n              (rst_n && !cpu_hold_rst),
         .tick_2mhz          (tick_2mhz),

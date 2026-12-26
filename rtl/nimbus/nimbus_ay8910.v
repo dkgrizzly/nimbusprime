@@ -4,7 +4,9 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_ay8910 (
+module nimbus_ay8910 #(
+    parameter integer MCLK_USB_12M = 0 // 0 = 12.288 MHz / 256 (G2), 1 = 12.000 MHz / 250 (G1 USB mode)
+) (
     input  wire        clk_cpu,          // 25.000 MHz Nimbus clock
     input  wire        rst_n,
     input  wire        tick_2mhz,        // Exact 2.000 MHz tick strobe
@@ -278,12 +280,18 @@ module nimbus_ay8910 (
     end
 
     // -------------------------------------------------------------------------
-    // Philips I2S Master TX (audio_mclk / 256 = 48.000 kHz @ 12.288 MHz MCLK)
+    // Philips I2S Master TX:
+    //   MCLK_USB_12M=0: audio_mclk / 256 = 48.000 kHz @ 12.288 MHz MCLK (G2)
+    //   MCLK_USB_12M=1: audio_mclk / 250 = 48.000 kHz @ 12.000 MHz MCLK (G1)
     // -------------------------------------------------------------------------
     reg [7:0]  i2s_cnt;
     reg [15:0] pcm_l_s1, pcm_l_s2;
     reg [15:0] pcm_r_s1, pcm_r_s2;
     reg [15:0] shift_l, shift_r;
+
+    wire [7:0] half_cnt = (MCLK_USB_12M == 0) ? {1'b0, i2s_cnt[6:0]} :
+                          (i2s_cnt >= 8'd125) ? (i2s_cnt - 8'd125) : i2s_cnt;
+    wire       ch_right = (MCLK_USB_12M == 0) ? i2s_cnt[7] : (i2s_cnt >= 8'd125);
 
     always @(posedge audio_mclk or negedge audio_rst_n) begin
         if (!audio_rst_n) begin
@@ -300,9 +308,13 @@ module nimbus_ay8910 (
             pcm_r_s1 <= dbg_pcm_r;
             pcm_r_s2 <= pcm_r_s1;
 
-            i2s_cnt      <= i2s_cnt + 8'd1;
-            audio_bclk   <= i2s_cnt[1]; // MCLK / 4 = 64*Fs
-            audio_daclrc <= i2s_cnt[7]; // MCLK / 256 = Fs
+            if (MCLK_USB_12M == 0)
+                i2s_cnt <= i2s_cnt + 8'd1;
+            else
+                i2s_cnt <= (i2s_cnt == 8'd249) ? 8'd0 : (i2s_cnt + 8'd1);
+
+            audio_bclk   <= half_cnt[1]; // MCLK / 4 (3.072 MHz @ 12.288M / 3.000 MHz @ 12M)
+            audio_daclrc <= ch_right;    // 48.000 kHz exact
 
             if (i2s_cnt == 8'd0) begin
                 shift_l <= pcm_l_s2;
@@ -310,15 +322,15 @@ module nimbus_ay8910 (
             end
 
             // Philips I2S: 1-BCLK delay after LRC edge, MSB first on falling BCLK
-            if (i2s_cnt[1:0] == 2'b11) begin
-                if (!i2s_cnt[7]) begin
-                    if (i2s_cnt[6:2] >= 5'd1 && i2s_cnt[6:2] <= 5'd16)
-                        audio_dacdat <= shift_l[5'd16 - i2s_cnt[6:2]];
+            if (half_cnt[1:0] == 2'b11) begin
+                if (!ch_right) begin
+                    if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
+                        audio_dacdat <= shift_l[5'd16 - half_cnt[6:2]];
                     else
                         audio_dacdat <= 1'b0;
                 end else begin
-                    if (i2s_cnt[6:2] >= 5'd1 && i2s_cnt[6:2] <= 5'd16)
-                        audio_dacdat <= shift_r[5'd16 - i2s_cnt[6:2]];
+                    if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
+                        audio_dacdat <= shift_r[5'd16 - half_cnt[6:2]];
                     else
                         audio_dacdat <= 1'b0;
                 end
