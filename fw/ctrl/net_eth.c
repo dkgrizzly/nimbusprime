@@ -52,10 +52,11 @@ static uint32_t g_net_t_tx    = 0u;
 
 /* TFTP Upload Session State */
 enum { TFTP_TGT_NONE = 0, TFTP_TGT_DRVA = 1, TFTP_TGT_DRVB = 2, TFTP_TGT_SASI = 3, TFTP_TGT_BIOS = 4 };
-static uint8_t  g_tftp_tgt      = TFTP_TGT_NONE;
-static uint16_t g_tftp_blk      = 0u;
-static uint32_t g_tftp_bytes    = 0u;
-static uint16_t g_tftp_peer_port= 0u;
+static uint8_t  g_tftp_tgt       = TFTP_TGT_NONE;
+static uint16_t g_tftp_blk       = 0u;
+static uint32_t g_tftp_bytes     = 0u;
+static uint16_t g_tftp_peer_port = 0u;
+static char     g_tftp_name[24];
 
 /* Z80-SIO Ch B UDP Peer State */
 static uint8_t  g_siob_peer_valid = 0u;
@@ -63,16 +64,33 @@ static uint8_t  g_siob_peer_mac[6];
 static uint8_t  g_siob_peer_ip[4];
 static uint16_t g_siob_peer_port = 0u;
 
-/* Lightweight Single-Socket TCP HTTP Server State */
-static uint8_t  g_tcp_state = 0u; /* 0=LISTEN, 1=ESTABLISHED */
-static uint8_t  g_tcp_peer_mac[6];
-static uint8_t  g_tcp_peer_ip[4];
-static uint16_t g_tcp_peer_port = 0u;
-static uint32_t g_tcp_seq = 0x18600001u;
-static uint32_t g_tcp_ack = 0u;
-static uint8_t  g_http_put_tgt = 0u;
-static uint32_t g_http_put_len = 0u;
-static uint32_t g_http_put_got = 0u;
+/* Lightweight 4-Slot TCP HTTP Server State */
+#define TCP_SLOTS       4u
+#define HTTP_REQ_NONE   0u
+#define HTTP_REQ_PUT    1u
+#define HTTP_REQ_UART   2u
+#define HTTP_SEG_MAX    1200u
+#define HTTP_UART_MAX   256u
+#define HTTP_UART_CHUNK 1024u
+
+typedef struct {
+    uint8_t  peer_mac[6];
+    uint8_t  peer_ip[4];
+    uint8_t  state;    /* 0=FREE, 1=ESTABLISHED */
+    uint8_t  req_kind; /* HTTP_REQ_* */
+    uint8_t  put_tgt;
+    uint8_t  pad;
+    uint16_t peer_port;
+    uint16_t pad2;
+    uint32_t seq;
+    uint32_t ack;
+    uint32_t body_len;
+    uint32_t body_got;
+    uint32_t last_us;
+} tcp_conn_t;
+
+static tcp_conn_t g_tcp_conns[TCP_SLOTS];
+static uint32_t   g_tcp_isn = 0x18600100u;
 
 static uint16_t rd_be16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
 static uint32_t rd_be32(const uint8_t *p) {
@@ -100,6 +118,73 @@ static int str_starts(const uint8_t *s, uint32_t n, const char *pfx)
         if (a != b) return 0;
     }
     return 1;
+}
+
+static uint32_t fmt_u32(char *dst, uint32_t v)
+{
+    char tmp[10];
+    uint32_t n = 0u;
+    if (v == 0u) {
+        dst[0] = '0';
+        return 1u;
+    }
+    while (v > 0u) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    for (uint32_t i = 0u; i < n; ++i)
+        dst[i] = tmp[n - 1u - i];
+    return n;
+}
+
+static uint32_t app_str(uint8_t *dst, uint32_t pos, const char *s)
+{
+    while (*s)
+        dst[pos++] = (uint8_t)(*s++);
+    return pos;
+}
+
+static void uart_put_u32(uint32_t v)
+{
+    char buf[11];
+    uint32_t n = fmt_u32(buf, v);
+    buf[n] = '\0';
+    uart_puts(buf);
+}
+
+static uint32_t parse_u32(const uint8_t *s, uint32_t n)
+{
+    uint32_t v = 0u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        if (s[i] < '0' || s[i] > '9')
+            break;
+        v = v * 10u + (uint32_t)(s[i] - '0');
+    }
+    return v;
+}
+
+static int find_hdr_end(const uint8_t *pay, uint16_t plen)
+{
+    for (uint16_t i = 0u; i + 3u < plen; ++i) {
+        if (pay[i] == '\r' && pay[i + 1u] == '\n' &&
+            pay[i + 2u] == '\r' && pay[i + 3u] == '\n')
+            return (int)(i + 4u);
+    }
+    return -1;
+}
+
+static uint32_t parse_content_length(const uint8_t *hdr, uint32_t hlen)
+{
+    for (uint32_t i = 0u; i + 15u < hlen; ++i) {
+        if ((i == 0u || hdr[i - 1u] == '\n') &&
+            str_starts(hdr + i, hlen - i, "content-length:")) {
+            uint32_t j = i + 15u;
+            while (j < hlen && (hdr[j] == ' ' || hdr[j] == '\t'))
+                ++j;
+            return parse_u32(hdr + j, hlen - j);
+        }
+    }
+    return 0u;
 }
 
 static uint16_t ip_csum(const uint8_t *p, uint32_t len, uint32_t seed)
@@ -197,12 +282,11 @@ static void send_udp(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
     eth_tx(g_tx_buf, (uint16_t)(42u + len));
 }
 
-static void send_tcp(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
-                     uint16_t src_port, uint16_t dst_port,
-                     uint32_t seq, uint32_t ack, uint8_t flags,
-                     const uint8_t *data, uint16_t len)
+static void send_tcp_hdr_inplace(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
+                                 uint16_t src_port, uint16_t dst_port,
+                                 uint32_t seq, uint32_t ack, uint8_t flags,
+                                 uint16_t len)
 {
-    if (len > 1400u) len = 1400u;
     uint16_t tlen = (uint16_t)(20u + len);
     send_ipv4_hdr(dst_mac, dst_ip, IP_PROTO_TCP, tlen);
     uint8_t *tcp = g_tx_buf + 34u;
@@ -215,8 +299,6 @@ static void send_tcp(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
     wr_be16(tcp + 14u, 4096u);
     wr_be16(tcp + 16u, 0u);
     wr_be16(tcp + 18u, 0u);
-    if (data && len > 0u)
-        mem_cp(tcp + 20u, data, len);
 
     /* TCP pseudo-header + segment checksum */
     uint32_t psum = ((uint32_t)g_pn.ip[0] << 8) | g_pn.ip[1];
@@ -228,18 +310,125 @@ static void send_tcp(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
     eth_tx(g_tx_buf, (uint16_t)(34u + tlen));
 }
 
+static void send_tcp(const uint8_t dst_mac[6], const uint8_t dst_ip[4],
+                     uint16_t src_port, uint16_t dst_port,
+                     uint32_t seq, uint32_t ack, uint8_t flags,
+                     const uint8_t *data, uint16_t len)
+{
+    if (len > 1400u) len = 1400u;
+    if (data && len > 0u)
+        mem_cp(g_tx_buf + 54u, data, len);
+    send_tcp_hdr_inplace(dst_mac, dst_ip, src_port, dst_port, seq, ack, flags, len);
+}
+
+static void send_http_resp(tcp_conn_t *c, const uint8_t *hdr, uint32_t hdr_len,
+                           const uint8_t *body, uint32_t body_len)
+{
+    uint32_t total = hdr_len + body_len;
+    uint32_t pos = 0u;
+    while (pos < total) {
+        uint32_t rem = total - pos;
+        uint16_t chunk = (rem > HTTP_SEG_MAX) ? HTTP_SEG_MAX : (uint16_t)rem;
+        uint8_t *out = g_tx_buf + 54u;
+        for (uint16_t i = 0u; i < chunk; ++i) {
+            uint32_t idx = pos + i;
+            out[i] = (idx < hdr_len) ? hdr[idx] : body[idx - hdr_len];
+        }
+        uint8_t last = ((pos + chunk) >= total) ? 1u : 0u;
+        send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                             c->seq, c->ack, last ? 0x19u : 0x18u, chunk);
+        c->seq += chunk;
+        pos += chunk;
+        if (!last)
+            delay_us(200u);
+    }
+    if (total == 0u)
+        send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                             c->seq, c->ack, 0x11u, 0u);
+    c->seq += 1u;
+    c->state = 0u;
+    c->req_kind = HTTP_REQ_NONE;
+    c->put_tgt = 0u;
+}
+
+static const char g_console_html[] =
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+    "<title>PanoNimbus Console</title>"
+    "<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css\">"
+    "<style>"
+    "*{box-sizing:border-box}"
+    "body{margin:0;background:#0d1017;color:#e6edf3;font:13px ui-monospace,Menlo,monospace;display:flex;flex-direction:column;height:100vh}"
+    ".bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:8px 10px;background:#161b22;border-bottom:1px solid #30363d}"
+    ".pill{padding:2px 8px;border:1px solid #30363d;border-radius:10px;font-size:11px;color:#8b949e}"
+    ".pill.ok{border-color:#238636;color:#3fb950}"
+    "button{background:#0d1017;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:3px 8px;font:12px inherit;cursor:pointer}"
+    "button:hover{border-color:#58a6ff}"
+    "label{display:inline-flex;align-items:center;gap:4px;font-size:12px;user-select:none}"
+    "#wrap{flex:1;min-height:0;padding:6px;display:flex;flex-direction:column}"
+    "#term{flex:1;min-height:0}"
+    "#fb{display:none;flex:1;flex-direction:column;gap:6px}"
+    "#fblog{flex:1;margin:0;padding:8px;overflow:auto;background:#090c10;border:1px solid #30363d;white-space:pre-wrap;word-break:break-all}"
+    "#fbrow{display:flex;gap:6px}#fbin{flex:1;background:#090c10;color:#e6edf3;border:1px solid #30363d;padding:4px 8px;font:inherit}"
+    "</style></head><body>"
+    "<div class=\"bar\"><strong>PanoNimbus Console</strong>"
+    "<span id=\"st\" class=\"pill\">connecting</span>"
+    "<button onclick=\"tx('~?')\">Status ~?</button>"
+    "<button onclick=\"tx('~m')\">OSD ~m</button>"
+    "<button onclick=\"tx('~t')\">Speed ~t</button>"
+    "<button onclick=\"tx('~d')\">RAMDisk ~d</button>"
+    "<button onclick=\"tx('~s')\">Save ~s</button>"
+    "<button onclick=\"tx('~r')\">Reset ~r</button>"
+    "<label><input id=\"echo\" type=\"checkbox\">Local Echo</label>"
+    "<button onclick=\"clr()\">Clear</button></div>"
+    "<div id=\"wrap\"><div id=\"term\"></div>"
+    "<div id=\"fb\"><pre id=\"fblog\"></pre>"
+    "<div id=\"fbrow\"><input id=\"fbin\" placeholder=\"UART cmd (e.g. ~?)\" autocomplete=\"off\">"
+    "<button onclick=\"fbsend()\">Send</button></div></div></div>"
+    "<script src=\"https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js\"></script>"
+    "<script>"
+    "let seq=0,q=[],busy=false,term=null,pt=null;"
+    "const st=document.getElementById('st'),ec=document.getElementById('echo'),"
+    "fb=document.getElementById('fb'),fl=document.getElementById('fblog'),fi=document.getElementById('fbin');"
+    "function wr(s){if(term)term.write(s);else{fl.textContent+=s;if(fl.textContent.length>65536)fl.textContent=fl.textContent.slice(-65536);fl.scrollTop=fl.scrollHeight;}}"
+    "function clr(){if(term)term.clear();else fl.textContent='';}"
+    "function tx(s){if(!s)return;if(ec.checked)wr(s);q.push(s);pump();}"
+    "async function pump(){if(busy||!q.length)return;busy=true;"
+    "try{while(q.length){const s=q.shift();await fetch('/uart',{method:'POST',headers:{'Content-Type':'text/plain'},body:s});}"
+    "poll(true);}catch(e){}finally{busy=false;}}"
+    "async function poll(once){if(pt){clearTimeout(pt);pt=null;}"
+    "try{const r=await fetch('/uart?since='+seq,{cache:'no-store'});"
+    "if(r.ok){const ns=r.headers.get('X-Seq');if(ns!==null)seq=parseInt(ns,10)||seq;"
+    "const t=await r.text();if(t)wr(t);}}catch(e){}"
+    "if(!once||!pt)pt=setTimeout(()=>poll(false),200);}"
+    "function fbsend(){tx(fi.value);fi.value='';fi.focus();}"
+    "fi.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();fbsend();}});"
+    "if(window.Terminal){term=new Terminal({cursorBlink:true,convertEol:false,fontFamily:'ui-monospace,Menlo,monospace',fontSize:13,theme:{background:'#090c10',foreground:'#c9d1d9'}});"
+    "term.open(document.getElementById('term'));term.onData(tx);term.focus();}"
+    "else{document.getElementById('term').style.display='none';fb.style.display='flex';}"
+    "fetch('/status',{cache:'no-store'}).then(r=>r.json()).then(d=>{st.textContent=d.product+' '+d.video+' '+d.ramdisk_mb+'MB';st.className='pill ok';}).catch(()=>{});"
+    "poll(false);"
+    "</script></body></html>\n";
+
 static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
 {
     if (byte_len == 0u)
         return;
     if (tgt == TFTP_TGT_DRVA || tgt == TFTP_TGT_DRVB) {
+        const char *nm = g_tftp_name[0] ? g_tftp_name : "NET.IMG";
         blk_mount_floppy_from_buf((tgt == TFTP_TGT_DRVA) ? 0u : 1u,
                                   (const uint8_t *)(uintptr_t)DDR2_STAGING,
-                                  byte_len, "NET.IMG");
-        uart_puts("[NET] Mounted floppy image via Ethernet\n");
+                                  byte_len, nm);
+        uart_puts((tgt == TFTP_TGT_DRVA) ? "[NET] Mounted drvA (" : "[NET] Mounted drvB (");
+        uart_puts(nm);
+        uart_puts(", ");
+        uart_put_u32(byte_len);
+        uart_puts(" B)\n");
     } else if (tgt == TFTP_TGT_SASI) {
         blk_mount_sasi_from_ddr2(byte_len);
-        uart_puts("[NET] Mounted SASI HD image via Ethernet\n");
+        uart_puts("[NET] Mounted SASI HD (");
+        uart_put_u32(byte_len);
+        uart_puts(" B)\n");
     } else if (tgt == TFTP_TGT_BIOS && byte_len <= 65536u) {
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
         uint32_t words = (byte_len + 3u) >> 2;
@@ -280,13 +469,32 @@ static void handle_tftp(const uint8_t src_mac[6], const uint8_t src_ip[4],
     if (op == TFTP_OP_WRQ) {
         const uint8_t *fn = pay + 2u;
         uint16_t fn_len = (uint16_t)(plen - 2u);
-        if (str_starts(fn, fn_len, "drva") || str_starts(fn, fn_len, "floppya"))
+        uint16_t fn_nul = 0u;
+        while (fn_nul < fn_len && fn[fn_nul] != 0u)
+            ++fn_nul;
+        /* Strip leading slashes for target matching */
+        while (fn_nul > 0u && *fn == '/') {
+            ++fn;
+            --fn_nul;
+        }
+        /* Save basename (up to 23 chars) for OSD & logs */
+        uint16_t bstart = 0u;
+        for (uint16_t i = 0u; i < fn_nul; ++i) {
+            if (fn[i] == '/')
+                bstart = (uint16_t)(i + 1u);
+        }
+        uint16_t k = 0u;
+        for (uint16_t i = bstart; i < fn_nul && k < 23u; ++i)
+            g_tftp_name[k++] = (char)fn[i];
+        g_tftp_name[k] = '\0';
+
+        if (str_starts(fn, fn_nul, "drva") || str_starts(fn, fn_nul, "floppya"))
             g_tftp_tgt = TFTP_TGT_DRVA;
-        else if (str_starts(fn, fn_len, "drvb") || str_starts(fn, fn_len, "floppyb"))
+        else if (str_starts(fn, fn_nul, "drvb") || str_starts(fn, fn_nul, "floppyb"))
             g_tftp_tgt = TFTP_TGT_DRVB;
-        else if (str_starts(fn, fn_len, "sasi") || str_starts(fn, fn_len, "hd"))
+        else if (str_starts(fn, fn_nul, "sasi") || str_starts(fn, fn_nul, "hd"))
             g_tftp_tgt = TFTP_TGT_SASI;
-        else if (str_starts(fn, fn_len, "bios"))
+        else if (str_starts(fn, fn_nul, "bios"))
             g_tftp_tgt = TFTP_TGT_BIOS;
         else
             g_tftp_tgt = TFTP_TGT_DRVA;
@@ -294,6 +502,9 @@ static void handle_tftp(const uint8_t src_mac[6], const uint8_t src_ip[4],
         g_tftp_blk       = 0u;
         g_tftp_bytes     = 0u;
         g_tftp_peer_port = src_port;
+        uart_puts("[NET] TFTP WRQ ");
+        uart_puts(g_tftp_name[0] ? g_tftp_name : "NET.IMG");
+        uart_puts("\n");
         wr_be16(ack + 2u, 0u);
         send_udp(src_mac, src_ip, PORT_TFTP, src_port, ack, 4u);
     } else if (op == TFTP_OP_DATA && g_tftp_tgt != TFTP_TGT_NONE && src_port == g_tftp_peer_port) {
@@ -306,7 +517,7 @@ static void handle_tftp(const uint8_t src_mac[6], const uint8_t src_ip[4],
         }
         wr_be16(ack + 2u, blk);
         send_udp(src_mac, src_ip, PORT_TFTP, src_port, ack, 4u);
-        if (dlen < 512u) {
+        if (blk == g_tftp_blk && dlen < 512u) {
             uint8_t tgt = g_tftp_tgt;
             uint32_t tot = g_tftp_bytes;
             g_tftp_tgt = TFTP_TGT_NONE;
@@ -353,6 +564,147 @@ static void handle_udp(const uint8_t src_mac[6], const uint8_t src_ip[4],
     }
 }
 
+static int ip_eq(const uint8_t a[4], const uint8_t b[4])
+{
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+}
+
+static tcp_conn_t *tcp_find_conn(const uint8_t ip[4], uint16_t port)
+{
+    for (uint32_t i = 0u; i < TCP_SLOTS; ++i) {
+        if (g_tcp_conns[i].state != 0u &&
+            g_tcp_conns[i].peer_port == port &&
+            ip_eq(g_tcp_conns[i].peer_ip, ip))
+            return &g_tcp_conns[i];
+    }
+    return 0;
+}
+
+static tcp_conn_t *tcp_alloc_conn(const uint8_t ip[4], uint16_t port, uint32_t now)
+{
+    tcp_conn_t *c = tcp_find_conn(ip, port);
+    if (c)
+        return c;
+    for (uint32_t i = 0u; i < TCP_SLOTS; ++i) {
+        if (g_tcp_conns[i].state == 0u)
+            return &g_tcp_conns[i];
+    }
+    for (uint32_t i = 0u; i < TCP_SLOTS; ++i) {
+        uint32_t ttl = (g_tcp_conns[i].req_kind == HTTP_REQ_PUT) ? 30000000u : 5000000u;
+        if ((uint32_t)(now - g_tcp_conns[i].last_us) >= ttl)
+            return &g_tcp_conns[i];
+    }
+    uint32_t oldest = 0u;
+    uint32_t max_age = 0u;
+    for (uint32_t i = 0u; i < TCP_SLOTS; ++i) {
+        uint32_t age = (uint32_t)(now - g_tcp_conns[i].last_us);
+        if (age >= max_age) {
+            max_age = age;
+            oldest = i;
+        }
+    }
+    return &g_tcp_conns[oldest];
+}
+
+static void http_send_uart_chunk(tcp_conn_t *c, uint32_t since)
+{
+    /* Read body directly into g_tx_buf[54 + 200..] to avoid stack bloat on G1 */
+    uint8_t *out = g_tx_buf + 54u;
+    uint32_t next_seq = since;
+    uint16_t n = console_tx_read(since, out + 200u, HTTP_UART_CHUNK, &next_seq);
+
+    uint32_t hlen = 0u;
+    hlen = app_str(out, hlen,
+                   "HTTP/1.1 200 OK\r\n"
+                   "Content-Type: text/plain; charset=utf-8\r\n"
+                   "Cache-Control: no-store\r\n"
+                   "Connection: close\r\n"
+                   "X-Seq: ");
+    hlen += fmt_u32((char *)(out + hlen), next_seq);
+    hlen = app_str(out, hlen, "\r\nContent-Length: ");
+    hlen += fmt_u32((char *)(out + hlen), n);
+    hlen = app_str(out, hlen, "\r\n\r\n");
+
+    for (uint16_t i = 0u; i < n; ++i)
+        out[hlen + i] = out[200u + i];
+
+    uint16_t tot = (uint16_t)(hlen + n);
+    send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                         c->seq, c->ack, 0x19u, tot);
+    c->seq += tot + 1u;
+    c->state = 0u;
+    c->req_kind = HTTP_REQ_NONE;
+}
+
+static void http_send_status(tcp_conn_t *c)
+{
+    static const char hdr_p1[] =
+        "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
+#ifdef TARGET_G1
+        "{\"product\":\"PanoNimbus-G1\",\"video\":\"1280x1024\",\"ramdisk_mb\":24,\"ramdisk_mode\":\"";
+#else
+        "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
+#endif
+    uint8_t *out = g_tx_buf + 54u;
+    uint32_t rlen = 0u;
+    rlen = app_str(out, rlen, hdr_p1);
+#ifdef TARGET_G1
+    rlen = app_str(out, rlen, g_pn.ramdisk_mode ? "1x24M" : "2x12M");
+#else
+    rlen = app_str(out, rlen, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
+#endif
+    rlen = app_str(out, rlen, "\",\"fpu_8087\":");
+    out[rlen++] = g_pn.fpu_en ? '1' : '0';
+    rlen = app_str(out, rlen, ",\"ibm_util\":");
+    out[rlen++] = g_pn.util_en ? '1' : '0';
+    rlen = app_str(out, rlen, ",\"status\":\"ok\"}\n");
+    send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                         c->seq, c->ack, 0x19u, (uint16_t)rlen);
+    c->seq += rlen + 1u;
+    c->state = 0u;
+    c->req_kind = HTTP_REQ_NONE;
+}
+
+static void http_send_204(tcp_conn_t *c)
+{
+    static const char r[] =
+        "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n"
+        "Connection: close\r\nContent-Length: 0\r\n\r\n";
+    uint16_t len = (uint16_t)(sizeof(r) - 1u);
+    send_tcp(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+             c->seq, c->ack, 0x19u, (const uint8_t *)r, len);
+    c->seq += len + 1u;
+    c->state = 0u;
+    c->req_kind = HTTP_REQ_NONE;
+}
+
+static void http_send_404(tcp_conn_t *c)
+{
+    static const char r[] =
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n"
+        "Connection: close\r\nContent-Length: 10\r\n\r\nNot Found\n";
+    uint16_t len = (uint16_t)(sizeof(r) - 1u);
+    send_tcp(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+             c->seq, c->ack, 0x19u, (const uint8_t *)r, len);
+    c->seq += len + 1u;
+    c->state = 0u;
+    c->req_kind = HTTP_REQ_NONE;
+}
+
+static void http_consume_uart_body(tcp_conn_t *c, const uint8_t *data, uint32_t len)
+{
+    for (uint32_t i = 0u; i < len && c->body_got < c->body_len; ++i) {
+        if (c->body_got < HTTP_UART_MAX)
+            console_rx_push(data[i]);
+        c->body_got++;
+    }
+    if (c->body_got >= c->body_len)
+        http_send_204(c);
+    else
+        send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                             c->seq, c->ack, 0x10u, 0u);
+}
+
 static void handle_tcp(const uint8_t src_mac[6], const uint8_t src_ip[4],
                        const uint8_t *tcp, uint16_t tlen)
 {
@@ -367,103 +719,161 @@ static void handle_tcp(const uint8_t src_mac[6], const uint8_t src_ip[4],
     if (doff < 20u || doff > tlen) return;
     const uint8_t *pay = tcp + doff;
     uint16_t plen = (uint16_t)(tlen - doff);
+    uint32_t now = SYS_TIME_LO;
 
     if (flags & 0x04u) { /* RST */
-        g_tcp_state = 0u;
-        g_http_put_tgt = 0u;
+        tcp_conn_t *c = tcp_find_conn(src_ip, sport);
+        if (c) {
+            c->state = 0u;
+            c->req_kind = HTTP_REQ_NONE;
+            c->put_tgt = 0u;
+        }
         return;
     }
     if (flags & 0x02u) { /* SYN */
-        mem_cp(g_tcp_peer_mac, src_mac, 6u);
-        mem_cp(g_tcp_peer_ip,  src_ip,  4u);
-        g_tcp_peer_port = sport;
-        g_tcp_ack = seq + 1u;
-        g_tcp_seq = 0x18600100u;
-        g_tcp_state = 1u;
-        g_http_put_tgt = 0u;
-        g_http_put_len = 0u;
-        g_http_put_got = 0u;
-        send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x12u, 0, 0u); /* SYN+ACK */
-        g_tcp_seq += 1u;
+        tcp_conn_t *c = tcp_alloc_conn(src_ip, sport, now);
+        mem_cp(c->peer_mac, src_mac, 6u);
+        mem_cp(c->peer_ip,  src_ip,  4u);
+        c->peer_port = sport;
+        c->seq       = g_tcp_isn;
+        g_tcp_isn   += 0x10000u;
+        c->ack       = seq + 1u;
+        c->state     = 1u;
+        c->req_kind  = HTTP_REQ_NONE;
+        c->put_tgt   = 0u;
+        c->body_len  = 0u;
+        c->body_got  = 0u;
+        c->last_us   = now;
+        send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                             c->seq, c->ack, 0x12u, 0u); /* SYN+ACK */
+        c->seq += 1u;
         return;
     }
-    if (g_tcp_state != 1u || sport != g_tcp_peer_port)
+
+    tcp_conn_t *c = tcp_find_conn(src_ip, sport);
+    if (!c)
         return;
+    c->last_us = now;
 
     if (plen > 0u) {
-        g_tcp_ack = seq + plen;
-        if (g_http_put_tgt != 0u) {
-            store_upload_bytes(g_http_put_tgt, g_http_put_got, pay, plen);
-            g_http_put_got += plen;
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x10u, 0, 0u);
+        if (seq != c->ack) {
+            /* Duplicate or out-of-order segment: re-ACK expected sequence */
+            send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                                 c->seq, c->ack, 0x10u, 0u);
+            return;
+        }
+        c->ack = seq + plen;
+        if (c->req_kind == HTTP_REQ_PUT) {
+            store_upload_bytes(c->put_tgt, c->body_got, pay, plen);
+            c->body_got += plen;
+            send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                                 c->seq, c->ack, 0x10u, 0u);
+        } else if (c->req_kind == HTTP_REQ_UART) {
+            http_consume_uart_body(c, pay, plen);
         } else if (str_starts(pay, plen, "GET ")) {
-            static const char hdr_p1[] =
-                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
-#ifdef TARGET_G1
-                "{\"product\":\"PanoNimbus-G1\",\"video\":\"1280x1024\",\"ramdisk_mb\":24,\"ramdisk_mode\":\"";
-#else
-                "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
-#endif
-            static const char hdr_p2[] = "\",\"fpu_8087\":";
-            static const char hdr_p3[] = ",\"ibm_util\":";
-            static const char hdr_p4[] = ",\"status\":\"ok\"}\n";
-            uint8_t rbuf[200];
-            uint16_t rlen = 0u;
-            for (uint32_t i = 0u; hdr_p1[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p1[i];
-#ifdef TARGET_G1
-            const char *rm = g_pn.ramdisk_mode ? "1x24M" : "2x12M";
-#else
-            const char *rm = g_pn.ramdisk_mode ? "1x64M" : "2x32M";
-#endif
-            for (uint32_t i = 0u; rm[i]; ++i) rbuf[rlen++] = (uint8_t)rm[i];
-            for (uint32_t i = 0u; hdr_p2[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p2[i];
-            rbuf[rlen++] = g_pn.fpu_en ? '1' : '0';
-            for (uint32_t i = 0u; hdr_p3[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p3[i];
-            rbuf[rlen++] = g_pn.util_en ? '1' : '0';
-            for (uint32_t i = 0u; hdr_p4[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p4[i];
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x19u,
-                     rbuf, rlen); /* FIN+PSH+ACK */
-            g_tcp_seq += rlen + 1u;
-            g_tcp_state = 0u;
-        } else if (str_starts(pay, plen, "PUT /")) {
-            g_http_put_tgt = str_starts(pay + 5u, plen - 5u, "drvb") ? TFTP_TGT_DRVB :
-                             str_starts(pay + 5u, plen - 5u, "sasi") ? TFTP_TGT_SASI :
-                             str_starts(pay + 5u, plen - 5u, "bios") ? TFTP_TGT_BIOS : TFTP_TGT_DRVA;
-            g_http_put_got = 0u;
-            /* Locate \r\n\r\n body start if present in first segment */
-            for (uint16_t i = 0u; i + 3u < plen; ++i) {
-                if (pay[i] == '\r' && pay[i+1] == '\n' && pay[i+2] == '\r' && pay[i+3] == '\n') {
-                    uint16_t body_off = (uint16_t)(i + 4u);
-                    if (body_off < plen) {
-                        store_upload_bytes(g_http_put_tgt, 0u, pay + body_off, (uint32_t)(plen - body_off));
-                        g_http_put_got = (uint32_t)(plen - body_off);
+            const uint8_t *p = pay + 4u;
+            uint32_t rem = (uint32_t)(plen - 4u);
+            if (rem >= 2u && p[0] == '/' && (p[1] == ' ' || p[1] == '?')) {
+                char hdr[160];
+                uint32_t blen = (uint32_t)(sizeof(g_console_html) - 1u);
+                uint32_t hlen = app_str((uint8_t *)hdr, 0u,
+                                        "HTTP/1.1 200 OK\r\n"
+                                        "Content-Type: text/html; charset=utf-8\r\n"
+                                        "Cache-Control: no-store\r\n"
+                                        "Connection: close\r\n"
+                                        "Content-Length: ");
+                hlen += fmt_u32(hdr + hlen, blen);
+                hlen = app_str((uint8_t *)hdr, hlen, "\r\n\r\n");
+                send_http_resp(c, (const uint8_t *)hdr, hlen,
+                               (const uint8_t *)g_console_html, blen);
+            } else if (rem >= 12u && str_starts(p, rem, "/index.html") &&
+                       (p[11] == ' ' || p[11] == '?')) {
+                char hdr[160];
+                uint32_t blen = (uint32_t)(sizeof(g_console_html) - 1u);
+                uint32_t hlen = app_str((uint8_t *)hdr, 0u,
+                                        "HTTP/1.1 200 OK\r\n"
+                                        "Content-Type: text/html; charset=utf-8\r\n"
+                                        "Cache-Control: no-store\r\n"
+                                        "Connection: close\r\n"
+                                        "Content-Length: ");
+                hlen += fmt_u32(hdr + hlen, blen);
+                hlen = app_str((uint8_t *)hdr, hlen, "\r\n\r\n");
+                send_http_resp(c, (const uint8_t *)hdr, hlen,
+                               (const uint8_t *)g_console_html, blen);
+            } else if (str_starts(p, rem, "/status")) {
+                http_send_status(c);
+            } else if (rem >= 6u && str_starts(p, rem, "/uart") &&
+                       (p[5] == ' ' || p[5] == '?')) {
+                uint32_t since = 0u;
+                if (p[5] == '?') {
+                    for (uint32_t i = 6u; i + 6u <= rem && p[i] != ' '; ++i) {
+                        if (str_starts(p + i, rem - i, "since=")) {
+                            since = parse_u32(p + i + 6u, rem - (i + 6u));
+                            break;
+                        }
                     }
-                    break;
                 }
+                http_send_uart_chunk(c, since);
+            } else if (str_starts(p, rem, "/favicon.ico")) {
+                http_send_204(c);
+            } else {
+                http_send_404(c);
             }
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x10u, 0, 0u);
+        } else if (str_starts(pay, plen, "POST /uart") &&
+                   plen > 10u && (pay[10] == ' ' || pay[10] == '?')) {
+            int h_end = find_hdr_end(pay, plen);
+            if (h_end < 0) {
+                http_send_204(c);
+            } else {
+                uint32_t cl = parse_content_length(pay, (uint32_t)h_end);
+                if (cl > HTTP_UART_MAX)
+                    cl = HTTP_UART_MAX;
+                c->req_kind = HTTP_REQ_UART;
+                c->body_len = cl;
+                c->body_got = 0u;
+                uint32_t avail = (uint32_t)(plen - (uint16_t)h_end);
+                http_consume_uart_body(c, pay + h_end, avail);
+            }
+        } else if (str_starts(pay, plen, "PUT /")) {
+            g_tftp_name[0] = '\0';
+            c->req_kind = HTTP_REQ_PUT;
+            c->put_tgt  = str_starts(pay + 5u, plen - 5u, "drvb") ? TFTP_TGT_DRVB :
+                          str_starts(pay + 5u, plen - 5u, "sasi") ? TFTP_TGT_SASI :
+                          str_starts(pay + 5u, plen - 5u, "bios") ? TFTP_TGT_BIOS : TFTP_TGT_DRVA;
+            c->body_got = 0u;
+            int h_end = find_hdr_end(pay, plen);
+            if (h_end >= 0 && (uint16_t)h_end < plen) {
+                uint32_t blen = (uint32_t)(plen - (uint16_t)h_end);
+                store_upload_bytes(c->put_tgt, 0u, pay + h_end, blen);
+                c->body_got = blen;
+            }
+            send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                                 c->seq, c->ack, 0x10u, 0u);
         } else {
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x11u, 0, 0u);
-            g_tcp_state = 0u;
+            http_send_404(c);
         }
     }
-    if (flags & 0x01u) { /* FIN */
-        g_tcp_ack += 1u;
-        if (g_http_put_tgt != 0u) {
-            uint8_t tgt = g_http_put_tgt;
-            uint32_t got = g_http_put_got;
-            g_http_put_tgt = 0u;
+    if (c->state != 0u && (flags & 0x01u)) { /* FIN */
+        c->ack += 1u;
+        if (c->req_kind == HTTP_REQ_PUT) {
+            uint8_t tgt = c->put_tgt;
+            uint32_t got = c->body_got;
+            c->req_kind = HTTP_REQ_NONE;
+            c->put_tgt = 0u;
             commit_uploaded_image(tgt, got);
             static const char ok[] = "HTTP/1.0 200 OK\r\n\r\nOK\n";
             uint16_t olen = (uint16_t)(sizeof(ok) - 1u);
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x19u,
-                     (const uint8_t *)ok, olen);
-            g_tcp_seq += olen + 1u;
+            send_tcp(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                     c->seq, c->ack, 0x19u, (const uint8_t *)ok, olen);
+            c->seq += olen + 1u;
+        } else if (c->req_kind == HTTP_REQ_UART) {
+            http_send_204(c);
         } else {
-            send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x11u, 0, 0u);
-            g_tcp_seq += 1u;
+            send_tcp_hdr_inplace(c->peer_mac, c->peer_ip, PORT_HTTP, c->peer_port,
+                                 c->seq, c->ack, 0x11u, 0u);
+            c->seq += 1u;
         }
-        g_tcp_state = 0u;
+        c->state = 0u;
     }
 }
 

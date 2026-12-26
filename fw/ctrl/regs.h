@@ -177,6 +177,8 @@
 #define DDR2_STAGING      0x80400000u /* 4.0 MB: USB/TFTP/HTTP staging */
 #define DDR2_STAGING_MAX  (4u * 1024u * 1024u)
 #define DDR2_RAMDISK      0x80800000u /* 24  MB: SASI RAMDisk (0x8080_0000..0x81FF_FFFF) */
+#define LPDDR_CON_TX_BASE 0x801FE000u /* 4 KB: HTTP console TX ring (between PNFW and cal scratch) */
+#define CON_TX_CAP        4096u
 #define DDR2_SASI_HD      DDR2_RAMDISK
 #define RAMDISK_BYTES     (24u * 1024u * 1024u)
 #define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 49152 sectors */
@@ -188,6 +190,7 @@
 #define DDR2_STAGING      0x80400000u /* 16  MB: USB/TFTP/HTTP staging & DDR2 test */
 #define DDR2_STAGING_MAX  (16u * 1024u * 1024u)
 #define DDR2_RAMDISK      0x82000000u /* 64  MB: SASI RAMDisk (0x8200_0000..0x85FF_FFFF) */
+#define CON_TX_CAP        2048u
 #define DDR2_SASI_HD      DDR2_RAMDISK
 #define RAMDISK_BYTES     (64u * 1024u * 1024u)
 #define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 131072 sectors */
@@ -236,6 +239,10 @@ void     uart_puts(const char *s);
 void     uart_puthex(uint32_t v);
 void     uart_put_ip(const uint8_t ip[4]);
 int      uart_getc_nb(void);
+uint32_t console_tx_seq(void);
+uint16_t console_tx_read(uint32_t since, uint8_t *dst, uint16_t max_len, uint32_t *next_seq_out);
+void     console_rx_push(uint8_t b);
+int      console_rx_pop(void);
 void     board_init_all(void);
 void     nmb_apply_ctrl(void);
 void     nmb_reset_pulse(void);

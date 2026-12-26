@@ -3,6 +3,16 @@
 
 #include "regs.h"
 
+#define CON_RX_CAP 64u
+
+static uint32_t g_con_tx_seq = 0u;
+#ifndef TARGET_G1
+static uint8_t  g_con_tx_ring[CON_TX_CAP];
+#endif
+static uint8_t  g_con_rx_buf[CON_RX_CAP];
+static uint8_t  g_con_rx_head = 0u;
+static uint8_t  g_con_rx_tail = 0u;
+
 void delay_us(uint32_t us)
 {
     uint32_t t0 = SYS_TIME_LO;
@@ -15,6 +25,59 @@ void uart_putc(char c)
     while ((UART_STAT & UART_TX_FULL) != 0u) {
     }
     UART_DATA = (uint32_t)(uint8_t)c;
+    uint32_t idx = g_con_tx_seq & (CON_TX_CAP - 1u);
+#ifdef TARGET_G1
+    REG8(LPDDR_CON_TX_BASE + idx) = (uint8_t)c;
+#else
+    g_con_tx_ring[idx] = (uint8_t)c;
+#endif
+    g_con_tx_seq++;
+}
+
+uint32_t console_tx_seq(void)
+{
+    return g_con_tx_seq;
+}
+
+uint16_t console_tx_read(uint32_t since, uint8_t *dst, uint16_t max_len, uint32_t *next_seq_out)
+{
+    uint32_t seq = g_con_tx_seq;
+    uint32_t avail = (seq < CON_TX_CAP) ? seq : CON_TX_CAP;
+    uint32_t oldest = seq - avail;
+    uint32_t diff = seq - since;
+    uint32_t start = (diff > avail) ? oldest : since;
+    uint32_t rem = seq - start;
+    uint16_t n = (rem > max_len) ? max_len : (uint16_t)rem;
+
+    for (uint16_t i = 0u; i < n; ++i) {
+        uint32_t idx = (start + i) & (CON_TX_CAP - 1u);
+#ifdef TARGET_G1
+        dst[i] = REG8(LPDDR_CON_TX_BASE + idx);
+#else
+        dst[i] = g_con_tx_ring[idx];
+#endif
+    }
+    if (next_seq_out)
+        *next_seq_out = start + n;
+    return n;
+}
+
+void console_rx_push(uint8_t b)
+{
+    uint8_t next = (uint8_t)((g_con_rx_head + 1u) & (CON_RX_CAP - 1u));
+    if (next != g_con_rx_tail) {
+        g_con_rx_buf[g_con_rx_head] = b;
+        g_con_rx_head = next;
+    }
+}
+
+int console_rx_pop(void)
+{
+    if (g_con_rx_tail == g_con_rx_head)
+        return -1;
+    uint8_t b = g_con_rx_buf[g_con_rx_tail];
+    g_con_rx_tail = (uint8_t)((g_con_rx_tail + 1u) & (CON_RX_CAP - 1u));
+    return (int)b;
 }
 
 void uart_puts(const char *s)

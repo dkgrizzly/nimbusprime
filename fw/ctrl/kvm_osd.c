@@ -175,21 +175,69 @@ void kvm_osd_redraw(void)
     osd_puts_at(19u, 12u, "  F:8087  U:IBM Util   S:Save NVRAM   R:Reset", hi);
 }
 
-static uint8_t ascii_to_xt(uint8_t c)
+static uint8_t ascii_to_xt(uint8_t c, uint8_t *need_shift)
 {
-    if (c == '\r' || c == '\n') return 0x1Cu;
-    if (c == 0x1Bu) return 0x01u;
-    if (c == ' ')   return 0x39u;
-    if (c == 0x08u || c == 0x7Fu) return 0x0Eu;
-    if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + 32u);
     static const uint8_t alpha[26] = {
         0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,
         0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C
     };
+    *need_shift = 0u;
+    if (c == '\r' || c == '\n') return 0x1Cu;
+    if (c == '\t') return 0x0Fu;
+    if (c == 0x1Bu) return 0x01u;
+    if (c == ' ')   return 0x39u;
+    if (c == 0x08u || c == 0x7Fu) return 0x0Eu;
+    if (c >= 'A' && c <= 'Z') { *need_shift = 1u; return alpha[c - 'A']; }
     if (c >= 'a' && c <= 'z') return alpha[c - 'a'];
     if (c >= '1' && c <= '9') return (uint8_t)(0x02u + (c - '1'));
     if (c == '0') return 0x0Bu;
-    return 0u;
+    switch (c) {
+        case '.':  return 0x34u;
+        case ',':  return 0x33u;
+        case '/':  return 0x35u;
+        case '\\': return 0x2Bu;
+        case '-':  return 0x0Cu;
+        case '=':  return 0x0Du;
+        case ';':  return 0x27u;
+        case '\'': return 0x28u;
+        case '[':  return 0x1Au;
+        case ']':  return 0x1Bu;
+        case '`':  return 0x29u;
+        case ':':  *need_shift = 1u; return 0x27u;
+        case '*':  *need_shift = 1u; return 0x09u;
+        case '?':  *need_shift = 1u; return 0x35u;
+        case '+':  *need_shift = 1u; return 0x0Du;
+        case '_':  *need_shift = 1u; return 0x0Cu;
+        case '"':  *need_shift = 1u; return 0x28u;
+        case '<':  *need_shift = 1u; return 0x33u;
+        case '>':  *need_shift = 1u; return 0x34u;
+        case '!':  *need_shift = 1u; return 0x02u;
+        case '@':  *need_shift = 1u; return 0x03u;
+        case '#':  *need_shift = 1u; return 0x04u;
+        case '$':  *need_shift = 1u; return 0x05u;
+        case '%':  *need_shift = 1u; return 0x06u;
+        case '^':  *need_shift = 1u; return 0x07u;
+        case '&':  *need_shift = 1u; return 0x08u;
+        case '(':  *need_shift = 1u; return 0x0Au;
+        case ')':  *need_shift = 1u; return 0x0Bu;
+        case '{':  *need_shift = 1u; return 0x1Au;
+        case '}':  *need_shift = 1u; return 0x1Bu;
+        case '|':  *need_shift = 1u; return 0x2Bu;
+        case '~':  *need_shift = 1u; return 0x29u;
+        default:   return 0u;
+    }
+}
+
+static void kvm_inject_xt(uint8_t xt, uint8_t need_shift)
+{
+    if (!xt)
+        return;
+    if (need_shift)
+        NMB_KBD_PUSH = 0x2Au;
+    NMB_KBD_PUSH = xt;
+    NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
+    if (need_shift)
+        NMB_KBD_PUSH = 0xAAu;
 }
 
 /* Shared USB HID Usage -> RM Nimbus XT Set-1 Scancode lookup */
@@ -437,6 +485,8 @@ static void kvm_osd_exec_cmd(uint8_t c)
     } else if (c == 'r') {
         nmb_reset_pulse();
         uart_puts("[CPU] Reset\n");
+    } else if (c == '~') {
+        kvm_inject_xt(0x29u, 1u);
     } else if (c == '?') {
         uart_puts("[STAT] CS:IP=0x");
         uart_puthex(NMB_DBG_CSIP);
@@ -458,11 +508,9 @@ static void kvm_handle_ascii(uint8_t c)
             return;
         }
         /* Direct KVM keyboard injection to Nimbus SIO Ch A */
-        uint8_t xt = ascii_to_xt(c);
-        if (xt) {
-            NMB_KBD_PUSH = xt;
-            NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
-        }
+        uint8_t need_shift = 0u;
+        uint8_t xt = ascii_to_xt(c, &need_shift);
+        kvm_inject_xt(xt, need_shift);
         return;
     }
 
@@ -518,5 +566,12 @@ void kvm_osd_poll(void)
         } else {
             g_kvm_pos = 0u;
         }
+    }
+
+    for (uint8_t n = 0u; n < 64u; ++n) {
+        int ch = console_rx_pop();
+        if (ch < 0)
+            break;
+        kvm_handle_ascii((uint8_t)ch);
     }
 }
