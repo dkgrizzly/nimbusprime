@@ -108,7 +108,7 @@ module panonimbus_g1_top #(
 `endif
 
     g1_clock_reset #(
-        .CLKDV_DIV (2.0)
+        .CLKDV_DIV (3.0)
     ) u_clk_rst (
         .clk_100_in     (clk_100_in),
         .ext_rst_n      (1'b1),
@@ -248,7 +248,7 @@ module panonimbus_g1_top #(
 
     panonimbus_g1_soc #(
         .SYS_ID_VAL     (32'h504E_0101),
-        .CLK_MHZ        (25),
+        .CLK_MHZ        (17),
         .BOOT_ADDR_BITS (11),
         .MEM_ADDR_W     (25),
         .BOOT_HEX       (BOOT_HEX)

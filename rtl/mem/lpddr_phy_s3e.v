@@ -80,6 +80,29 @@ module lpddr_phy_s3e (
     assign lpddr_ck_n = ck_n_r;
 
     // -------------------------------------------------------------------------
+    // Local clk_100 Reset Fanout Trees (3 domains)
+    // -------------------------------------------------------------------------
+    wire rst_100_n_cmd;
+    wire rst_100_n_dq_lo;
+    wire rst_100_n_dq_hi;
+
+`ifdef SIMULATION
+    assign rst_100_n_cmd   = rst_50_n;
+    assign rst_100_n_dq_lo = rst_50_n;
+    assign rst_100_n_dq_hi = rst_50_n;
+`else
+    (* keep = "true" *) FDRE #(.INIT(1'b0)) u_rst100_cmd (
+        .C (clk_100), .CE (1'b1), .R (1'b0), .D (rst_50_n), .Q (rst_100_n_cmd)
+    );
+    (* keep = "true" *) FDRE #(.INIT(1'b0)) u_rst100_dq_lo (
+        .C (clk_100), .CE (1'b1), .R (1'b0), .D (rst_50_n), .Q (rst_100_n_dq_lo)
+    );
+    (* keep = "true" *) FDRE #(.INIT(1'b0)) u_rst100_dq_hi (
+        .C (clk_100), .CE (1'b1), .R (1'b0), .D (rst_50_n), .Q (rst_100_n_dq_hi)
+    );
+`endif
+
+    // -------------------------------------------------------------------------
     // Command / Address IOB Registers (updated at t=10ns for 10ns setup/hold)
     // -------------------------------------------------------------------------
     (* IOB = "TRUE" *) reg        cke_r   = 1'b0;
@@ -90,7 +113,7 @@ module lpddr_phy_s3e (
     (* IOB = "TRUE" *) reg [11:0] a_r     = 12'd0;
 
     always @(posedge clk_100) begin
-        if (!rst_50_n) begin
+        if (!rst_100_n_cmd) begin
             cke_r   <= 1'b0;
             ras_n_r <= 1'b1;
             cas_n_r <= 1'b1;
@@ -121,7 +144,7 @@ module lpddr_phy_s3e (
     reg dqs_t_pre = 1'b1;
 
     always @(posedge clk_100) begin
-        if (!rst_50_n) begin
+        if (!rst_100_n_cmd) begin
             dqs_o_pre <= 1'b0;
             dqs_t_pre <= 1'b1;
         end else if (phase_t10) begin
@@ -141,29 +164,71 @@ module lpddr_phy_s3e (
 
     reg [31:0] dq_mux_r = 32'd0;
     reg [3:0]  dm_mux_r = 4'b1111;
+
+    always @(posedge clk_100) begin
+        if (!rst_100_n_dq_lo) begin
+            wr_dq1_hold[15:0] <= 16'd0;
+            wr_dm1_hold[1:0]  <= 2'b11;
+            wr_oe1_hold       <= 1'b1;
+            dq_mux_r[15:0]    <= 16'd0;
+            dm_mux_r[1:0]     <= 2'b11;
+        end else if (phase_t10) begin
+            dq_mux_r[15:0]    <= wr_dq0[15:0];
+            dm_mux_r[1:0]     <= wr_dm0[1:0];
+            wr_dq1_hold[15:0] <= wr_dq1[15:0];
+            wr_dm1_hold[1:0]  <= wr_dm1[1:0];
+            wr_oe1_hold       <= ~wr_dq_oe;
+        end else begin
+            dq_mux_r[15:0]    <= wr_dq1_hold[15:0];
+            dm_mux_r[1:0]     <= wr_dm1_hold[1:0];
+        end
+    end
+
+    always @(posedge clk_100) begin
+        if (!rst_100_n_dq_hi) begin
+            wr_dq1_hold[31:16] <= 16'd0;
+            wr_dm1_hold[3:2]   <= 2'b11;
+            dq_mux_r[31:16]    <= 16'd0;
+            dm_mux_r[3:2]      <= 2'b11;
+        end else if (phase_t10) begin
+            dq_mux_r[31:16]    <= wr_dq0[31:16];
+            dm_mux_r[3:2]      <= wr_dm0[3:2];
+            wr_dq1_hold[31:16] <= wr_dq1[31:16];
+            wr_dm1_hold[3:2]   <= wr_dm1[3:2];
+        end else begin
+            dq_mux_r[31:16]    <= wr_dq1_hold[31:16];
+            dm_mux_r[3:2]      <= wr_dm1_hold[3:2];
+        end
+    end
+
+`ifdef SIMULATION
     (* keep = "true" *) reg [3:0] oe_mux_b = 4'b1111;
 
     always @(posedge clk_100) begin
-        if (!rst_50_n) begin
-            wr_dq1_hold <= 32'd0;
-            wr_dm1_hold <= 4'b1111;
-            wr_oe1_hold <= 1'b1;
-            dq_mux_r    <= 32'd0;
-            dm_mux_r    <= 4'b1111;
-            oe_mux_b    <= 4'b1111;
-        end else if (phase_t10) begin
-            dq_mux_r    <= wr_dq0;
-            dm_mux_r    <= wr_dm0;
-            oe_mux_b    <= {4{~wr_dq_oe}};
-            wr_dq1_hold <= wr_dq1;
-            wr_dm1_hold <= wr_dm1;
-            wr_oe1_hold <= ~wr_dq_oe;
-        end else begin
-            dq_mux_r    <= wr_dq1_hold;
-            dm_mux_r    <= wr_dm1_hold;
-            oe_mux_b    <= {4{wr_oe1_hold}};
-        end
+        if (!rst_50_n)
+            oe_mux_b <= 4'b1111;
+        else if (phase_t10)
+            oe_mux_b <= {4{~wr_dq_oe}};
+        else
+            oe_mux_b <= {4{wr_oe1_hold}};
     end
+`else
+    wire [7:0] oe_mux_nib;
+    wire       oe_mux_d = phase_t10 ? ~wr_dq_oe : wr_oe1_hold;
+
+    genvar n;
+    generate
+        for (n = 0; n < 8; n = n + 1) begin : gen_oe_nibble
+            (* keep = "true" *) FDSE #(.INIT(1'b1)) u_oe_nib_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .S  (n < 4 ? !rst_100_n_dq_lo : !rst_100_n_dq_hi),
+                .D  (oe_mux_d),
+                .Q  (oe_mux_nib[n])
+            );
+        end
+    endgenerate
+`endif
 
     // -------------------------------------------------------------------------
     // IOB Output, Tristate, Input Registers & Bidirectional Buffers
@@ -280,7 +345,7 @@ module lpddr_phy_s3e (
                 .C  (clk_100),
                 .CE (1'b1),
                 .S  (1'b0),
-                .D  (oe_mux_b[i >> 3]),
+                .D  (oe_mux_nib[i >> 2]),
                 .Q  (dq_t_q)
             );
             (* IOB = "TRUE", keep = "true" *) FDRE_1 #(.INIT(1'b0)) u_dq_i_ff (

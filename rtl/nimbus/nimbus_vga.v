@@ -642,27 +642,88 @@ module nimbus_vga #(
         end
     end
 
-    // Stage 0 -> Stage 1: Compute VRAM & OSD BRAM addresses
-    wire        in_nim_y_s0 = (v_cnt >= 11'd12) && (v_cnt < 11'd1012);
-    wire [9:0]  nim_y_sub   = v_cnt[9:0] - 10'd12;
-    wire [7:0]  nim_y_s0    = nim_y_sub[9:2]; // / 4 -> 0..249
-    wire [5:0]  nim_wx_s0   = h_cnt[10:5];    // / 32 -> 0..39 (identical for 80-col & 40-col!)
-    assign pb_addr          = in_nim_y_s0 ? (row_base(nim_y_s0) + {8'd0, nim_wx_s0}) : 14'd0;
+    // Stage 0a: Register vertical offset subtraction and cell coordinates
+    wire [9:0] nim_y_sub_c = v_cnt[9:0] - 10'd12;
+    reg        de_s0a, hs_s0a, vs_s0a, in_nim_y_s0a, osd_in_rows_s0a;
+    reg [7:0]  nim_y_s0a;
+    reg [5:0]  nim_wx_s0a;
+    reg [4:0]  osd_row_s0a;
+    reg [6:0]  osd_col_s0a;
+    reg [4:0]  h_sub_s0a;
+    reg [2:0]  osd_fy_s0a, osd_fx_s0a;
 
-    // OSD 80x32 (or compact 80x25) cell address: row = v_cnt[9:5], col = h_cnt[10:4]
-    wire [4:0] osd_row_s0 = v_cnt[9:5];
-    wire [6:0] osd_col_s0 = h_cnt[10:4];
-    wire       osd_in_rows_s0 = (OSD_COMPACT == 0) ? 1'b1 : (osd_row_s0 < 5'd25);
-    // row * 80 = (row << 6) + (row << 4)
-    assign osd_pb_addr    = osd_in_rows_s0
-                            ? (({1'b0, osd_row_s0, 6'd0}) + ({3'd0, osd_row_s0, 4'd0}) + {5'd0, osd_col_s0})
-                            : 12'd0;
+    always @(posedge pix_clk or negedge pix_rst_n) begin
+        if (!pix_rst_n) begin
+            de_s0a          <= 1'b0;
+            hs_s0a          <= 1'b0;
+            vs_s0a          <= 1'b0;
+            in_nim_y_s0a    <= 1'b0;
+            osd_in_rows_s0a <= 1'b0;
+            nim_y_s0a       <= 8'd0;
+            nim_wx_s0a      <= 6'd0;
+            osd_row_s0a     <= 5'd0;
+            osd_col_s0a     <= 7'd0;
+            h_sub_s0a       <= 5'd0;
+            osd_fy_s0a      <= 3'd0;
+            osd_fx_s0a      <= 3'd0;
+        end else begin
+            de_s0a          <= (h_cnt < H_ACTIVE) && (v_cnt < V_ACTIVE);
+            hs_s0a          <= (h_cnt >= H_SS) && (h_cnt < H_SE);
+            vs_s0a          <= (v_cnt >= V_SS) && (v_cnt < V_SE);
+            in_nim_y_s0a    <= (v_cnt >= 11'd12) && (v_cnt < 11'd1012);
+            osd_in_rows_s0a <= (OSD_COMPACT == 0) ? 1'b1 : (v_cnt[9:5] < 5'd25);
+            nim_y_s0a       <= nim_y_sub_c[9:2]; // / 4 -> 0..249
+            nim_wx_s0a      <= h_cnt[10:5];      // / 32 -> 0..39 (80-col & 40-col)
+            osd_row_s0a     <= v_cnt[9:5];
+            osd_col_s0a     <= h_cnt[10:4];
+            h_sub_s0a       <= h_cnt[4:0];
+            osd_fy_s0a      <= v_cnt[4:2];       // 32px cell height / 4 -> 8 font rows
+            osd_fx_s0a      <= h_cnt[3:1];       // 16px cell width  / 2 -> 8 font cols
+        end
+    end
 
-    // Pipeline stage 1 (aligned with pb_rdata & osd_pb_cell)
-    reg        de_s1, hs_s1, vs_s1, in_nim_s1, osd_in_rows_s1;
-    reg [4:0]  h_sub_s1; // h_cnt[4:0]
-    reg [2:0]  osd_fy_s1;
-    reg [2:0]  osd_fx_s1;
+    // Stage 0b: Register VRAM & OSD BRAM addresses (0 LUT levels into RAMB16 ADDRB)
+    reg [13:0] pb_addr_r;
+    reg [11:0] osd_pb_addr_r;
+    reg        de_s0b, hs_s0b, vs_s0b, in_nim_s0b, osd_in_rows_s0b;
+    reg [4:0]  h_sub_s0b;
+    reg [2:0]  osd_fy_s0b, osd_fx_s0b;
+
+    assign pb_addr     = pb_addr_r;
+    assign osd_pb_addr = osd_pb_addr_r;
+
+    always @(posedge pix_clk or negedge pix_rst_n) begin
+        if (!pix_rst_n) begin
+            pb_addr_r       <= 14'd0;
+            osd_pb_addr_r   <= 12'd0;
+            de_s0b          <= 1'b0;
+            hs_s0b          <= 1'b0;
+            vs_s0b          <= 1'b0;
+            in_nim_s0b      <= 1'b0;
+            osd_in_rows_s0b <= 1'b0;
+            h_sub_s0b       <= 5'd0;
+            osd_fy_s0b      <= 3'd0;
+            osd_fx_s0b      <= 3'd0;
+        end else begin
+            pb_addr_r       <= in_nim_y_s0a ? (row_base(nim_y_s0a) + {8'd0, nim_wx_s0a}) : 14'd0;
+            osd_pb_addr_r   <= osd_in_rows_s0a
+                               ? (({1'b0, osd_row_s0a, 6'd0}) + ({3'd0, osd_row_s0a, 4'd0}) + {5'd0, osd_col_s0a})
+                               : 12'd0;
+            de_s0b          <= de_s0a;
+            hs_s0b          <= hs_s0a;
+            vs_s0b          <= vs_s0a;
+            in_nim_s0b      <= in_nim_y_s0a;
+            osd_in_rows_s0b <= osd_in_rows_s0a;
+            h_sub_s0b       <= h_sub_s0a;
+            osd_fy_s0b      <= osd_fy_s0a;
+            osd_fx_s0b      <= osd_fx_s0a;
+        end
+    end
+
+    // Pipeline stage 1 (aligned with pb_rdata & osd_pb_cell BRAM outputs)
+    reg       de_s1, hs_s1, vs_s1, in_nim_s1, osd_in_rows_s1;
+    reg [4:0] h_sub_s1;
+    reg [2:0] osd_fy_s1, osd_fx_s1;
 
     always @(posedge pix_clk or negedge pix_rst_n) begin
         if (!pix_rst_n) begin
@@ -675,81 +736,120 @@ module nimbus_vga #(
             osd_fy_s1      <= 3'd0;
             osd_fx_s1      <= 3'd0;
         end else begin
-            de_s1          <= (h_cnt < H_ACTIVE) && (v_cnt < V_ACTIVE);
-            hs_s1          <= (h_cnt >= H_SS) && (h_cnt < H_SE);
-            vs_s1          <= (v_cnt >= V_SS) && (v_cnt < V_SE);
-            in_nim_s1      <= in_nim_y_s0;
-            osd_in_rows_s1 <= osd_in_rows_s0;
-            h_sub_s1       <= h_cnt[4:0];
-            osd_fy_s1      <= v_cnt[4:2]; // 32px cell height / 4 -> 8 font rows
-            osd_fx_s1      <= h_cnt[3:1]; // 16px cell width  / 2 -> 8 font cols
+            de_s1          <= de_s0b;
+            hs_s1          <= hs_s0b;
+            vs_s1          <= vs_s0b;
+            in_nim_s1      <= in_nim_s0b;
+            osd_in_rows_s1 <= osd_in_rows_s0b;
+            h_sub_s1       <= h_sub_s0b;
+            osd_fy_s1      <= osd_fy_s0b;
+            osd_fx_s1      <= osd_fx_s0b;
         end
     end
 
-    // Font ROM lookup in Stage 1
-    wire [6:0] osd_ch_raw  = osd_pb_cell[6:0];
-    wire [6:0] osd_ch_up   = (osd_ch_raw >= 7'h61 && osd_ch_raw <= 7'h7A) ? (osd_ch_raw - 7'h20) : osd_ch_raw;
-    wire [7:0] osd_font_px;
-    nimbus_osd_font u_osd_font (
-        .char_code (osd_ch_up),
-        .row       (osd_fy_s1),
-        .pixels    (osd_font_px)
-    );
-
-    // Extract Nimbus pixel color index (Stage 1 combinational)
-    reg [7:0]  nim_byte;
-    reg [3:0]  nim_pal_idx;
-    always @(*) begin
-        if (!in_nim_s1) begin
-            nim_byte    = 8'd0;
-            nim_pal_idx = mode_p2[3:0]; // Border color
-        end else if (mode_p2[4]) begin
-            // 80-col (640x250 @ 2bpp, 2x H): pixel index in dword = h_sub_s1[4:1] (0..15)
-            case (h_sub_s1[4:3])
-                2'd0: nim_byte = pb_rdata[31:24];
-                2'd1: nim_byte = pb_rdata[23:16];
-                2'd2: nim_byte = pb_rdata[15:8];
-                default: nim_byte = pb_rdata[7:0];
-            endcase
-            case (h_sub_s1[2:1])
-                2'd0: nim_pal_idx = {nim_byte[7:6], 2'b00};
-                2'd1: nim_pal_idx = {nim_byte[5:4], 2'b00};
-                2'd2: nim_pal_idx = {nim_byte[3:2], 2'b00};
-                default: nim_pal_idx = {nim_byte[1:0], 2'b00};
-            endcase
-        end else begin
-            // 40-col (320x250 @ 4bpp, 4x H): pixel index in dword = h_sub_s1[4:2] (0..7)
-            case (h_sub_s1[4:3])
-                2'd0: nim_byte = pb_rdata[31:24];
-                2'd1: nim_byte = pb_rdata[23:16];
-                2'd2: nim_byte = pb_rdata[15:8];
-                default: nim_byte = pb_rdata[7:0];
-            endcase
-            nim_pal_idx = h_sub_s1[2] ? nim_byte[3:0] : nim_byte[7:4];
-        end
-    end
-
-    // Pipeline stage 2 (breaks BRAM+font -> palette+OSD into two balanced 108 MHz stages)
-    reg       de_s2, hs_s2, vs_s2;
-    reg [3:0] nim_pal_idx_s2;
-    reg       osd_bit_s2;
+    // Pipeline stage 2: VRAM byte select (2 LUTs) + OSD cell latch (0-1 LUTs)
+    reg       de_s2, hs_s2, vs_s2, in_nim_s2;
+    reg [7:0] nim_byte_s2;
+    reg [2:0] h_sub_s2;
+    reg [6:0] osd_ch_s2;
     reg [7:0] osd_attr_s2;
+    reg [2:0] osd_fy_s2, osd_fx_s2;
 
     always @(posedge pix_clk or negedge pix_rst_n) begin
         if (!pix_rst_n) begin
-            de_s2          <= 1'b0;
-            hs_s2          <= 1'b0;
-            vs_s2          <= 1'b0;
-            nim_pal_idx_s2 <= 4'd0;
-            osd_bit_s2     <= 1'b0;
-            osd_attr_s2    <= 8'd0;
+            de_s2       <= 1'b0;
+            hs_s2       <= 1'b0;
+            vs_s2       <= 1'b0;
+            in_nim_s2   <= 1'b0;
+            nim_byte_s2 <= 8'd0;
+            h_sub_s2    <= 3'd0;
+            osd_ch_s2   <= 7'd0;
+            osd_attr_s2 <= 8'd0;
+            osd_fy_s2   <= 3'd0;
+            osd_fx_s2   <= 3'd0;
         end else begin
-            de_s2          <= de_s1;
-            hs_s2          <= hs_s1;
-            vs_s2          <= vs_s1;
-            nim_pal_idx_s2 <= nim_pal_idx;
-            osd_bit_s2     <= osd_font_px[3'd7 - osd_fx_s1];
-            osd_attr_s2    <= (osd_en_p2 && osd_in_rows_s1) ? osd_pb_cell[15:8] : 8'h00;
+            de_s2       <= de_s1;
+            hs_s2       <= hs_s1;
+            vs_s2       <= vs_s1;
+            in_nim_s2   <= in_nim_s1;
+            case (h_sub_s1[4:3])
+                2'd0:    nim_byte_s2 <= pb_rdata[31:24];
+                2'd1:    nim_byte_s2 <= pb_rdata[23:16];
+                2'd2:    nim_byte_s2 <= pb_rdata[15:8];
+                default: nim_byte_s2 <= pb_rdata[7:0];
+            endcase
+            h_sub_s2    <= h_sub_s1[2:0];
+            osd_ch_s2   <= osd_pb_cell[6:0];
+            osd_attr_s2 <= (osd_en_p2 && osd_in_rows_s1) ? osd_pb_cell[15:8] : 8'h00;
+            osd_fy_s2   <= osd_fy_s1;
+            osd_fx_s2   <= osd_fx_s1;
+        end
+    end
+
+    // Pipeline stage 3: Synchronous font BRAM lookup + pixel color index mux
+    wire [7:0] osd_font_px_s3;
+    nimbus_osd_font u_osd_font (
+        .clk       (pix_clk),
+        .char_code (osd_ch_s2),
+        .row       (osd_fy_s2),
+        .pixels    (osd_font_px_s3)
+    );
+
+    reg       de_s3, hs_s3, vs_s3;
+    reg [3:0] nim_pal_idx_s3;
+    reg [7:0] osd_attr_s3;
+    reg [2:0] osd_fx_s3;
+
+    always @(posedge pix_clk or negedge pix_rst_n) begin
+        if (!pix_rst_n) begin
+            de_s3          <= 1'b0;
+            hs_s3          <= 1'b0;
+            vs_s3          <= 1'b0;
+            nim_pal_idx_s3 <= 4'd0;
+            osd_attr_s3    <= 8'd0;
+            osd_fx_s3      <= 3'd0;
+        end else begin
+            de_s3       <= de_s2;
+            hs_s3       <= hs_s2;
+            vs_s3       <= vs_s2;
+            osd_attr_s3 <= osd_attr_s2;
+            osd_fx_s3   <= osd_fx_s2;
+            if (!in_nim_s2) begin
+                nim_pal_idx_s3 <= mode_p2[3:0]; // Border color
+            end else if (mode_p2[4]) begin
+                case (h_sub_s2[2:1])
+                    2'd0:    nim_pal_idx_s3 <= {nim_byte_s2[7:6], 2'b00};
+                    2'd1:    nim_pal_idx_s3 <= {nim_byte_s2[5:4], 2'b00};
+                    2'd2:    nim_pal_idx_s3 <= {nim_byte_s2[3:2], 2'b00};
+                    default: nim_pal_idx_s3 <= {nim_byte_s2[1:0], 2'b00};
+                endcase
+            end else begin
+                nim_pal_idx_s3 <= h_sub_s2[2] ? nim_byte_s2[3:0] : nim_byte_s2[7:4];
+            end
+        end
+    end
+
+    // Pipeline stage 4: Palette mux + OSD font bit select
+    reg       de_s4, hs_s4, vs_s4;
+    reg [3:0] nim_igrb_s4;
+    reg       osd_bit_s4;
+    reg [7:0] osd_attr_s4;
+
+    always @(posedge pix_clk or negedge pix_rst_n) begin
+        if (!pix_rst_n) begin
+            de_s4       <= 1'b0;
+            hs_s4       <= 1'b0;
+            vs_s4       <= 1'b0;
+            nim_igrb_s4 <= 4'd0;
+            osd_bit_s4  <= 1'b0;
+            osd_attr_s4 <= 8'd0;
+        end else begin
+            de_s4       <= de_s3;
+            hs_s4       <= hs_s3;
+            vs_s4       <= vs_s3;
+            nim_igrb_s4 <= vga_pal[nim_pal_idx_s3];
+            osd_bit_s4  <= osd_font_px_s3[3'd7 - osd_fx_s3];
+            osd_attr_s4 <= osd_attr_s3;
         end
     end
 
@@ -765,17 +865,15 @@ module nimbus_vga #(
         end
     endfunction
 
-    wire [3:0]  nim_igrb   = vga_pal[nim_pal_idx_s2];
-    wire [23:0] nim_rgb    = igrb_to_rgb(nim_igrb);
-
-    wire        osd_active = (osd_attr_s2 != 8'h00);
-    wire [23:0] osd_fg_rgb = igrb_to_rgb(osd_attr_s2[3:0]);
-    wire [23:0] osd_bg_rgb = osd_attr_s2[7]
+    wire [23:0] nim_rgb    = igrb_to_rgb(nim_igrb_s4);
+    wire        osd_active = (osd_attr_s4 != 8'h00);
+    wire [23:0] osd_fg_rgb = igrb_to_rgb(osd_attr_s4[3:0]);
+    wire [23:0] osd_bg_rgb = osd_attr_s4[7]
                              ? {1'b0, nim_rgb[23:17], 1'b0, nim_rgb[15:9], 1'b0, nim_rgb[7:1]} // 50% dim translucency
-                             : igrb_to_rgb({1'b0, osd_attr_s2[6:4]});
-    wire [23:0] final_rgb  = osd_active ? (osd_bit_s2 ? osd_fg_rgb : osd_bg_rgb) : nim_rgb;
+                             : igrb_to_rgb({1'b0, osd_attr_s4[6:4]});
+    wire [23:0] final_rgb  = osd_active ? (osd_bit_s4 ? osd_fg_rgb : osd_bg_rgb) : nim_rgb;
 
-    // Stage 3 Output Registers
+    // Stage 5 Output Registers
     always @(posedge pix_clk or negedge pix_rst_n) begin
         if (!pix_rst_n) begin
             vid_hsync <= 1'b0;
@@ -785,12 +883,12 @@ module nimbus_vga #(
             vid_g     <= 8'd0;
             vid_b     <= 8'd0;
         end else begin
-            vid_hsync <= hs_s2;
-            vid_vsync <= vs_s2;
-            vid_de    <= de_s2;
-            vid_r     <= de_s2 ? final_rgb[23:16] : 8'd0;
-            vid_g     <= de_s2 ? final_rgb[15:8]  : 8'd0;
-            vid_b     <= de_s2 ? final_rgb[7:0]   : 8'd0;
+            vid_hsync <= hs_s4;
+            vid_vsync <= vs_s4;
+            vid_de    <= de_s4;
+            vid_r     <= de_s4 ? final_rgb[23:16] : 8'd0;
+            vid_g     <= de_s4 ? final_rgb[15:8]  : 8'd0;
+            vid_b     <= de_s4 ? final_rgb[7:0]   : 8'd0;
         end
     end
 

@@ -86,7 +86,7 @@ module panonimbus_g1_sim_top (
 
     panonimbus_g1_soc #(
         .SYS_ID_VAL     (32'h504E_0101),
-        .CLK_MHZ        (25),
+        .CLK_MHZ        (17),
         .BOOT_ADDR_BITS (11),
         .MEM_ADDR_W     (25),
         .BOOT_HEX       ("build/boot_g1.hex")

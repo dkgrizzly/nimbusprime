@@ -429,6 +429,49 @@ bit-g2b: yosys-g2b ise-g2b
 
 bit-g2c: yosys-g2c ise-g2c
 
+G1_PART := xc3s1600e-5-fg320
+
+yosys-g1: boot-g1-fw
+	@mkdir -p $(BUILD_DIR)/ise_g1
+	$(YOSYS) -q -l $(BUILD_DIR)/ise_g1/yosys_g1.log -p "\
+		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
+		read_verilog -defer $(HAZARD3_INC) $(G1_TOP_SRCS); \
+		chparam -set BOOT_HEX \"$(CURDIR)/$(BUILD_DIR)/boot_g1.hex\" panonimbus_g1_top; \
+		synth_xilinx -family xc3se -ise -flatten -nowidelut -top panonimbus_g1_top; \
+		delete t:\$$scopeinfo; \
+		stat; \
+		setundef -zero t:RAMB16*; \
+		write_edif -pvector ang $(BUILD_DIR)/ise_g1/panonimbus_g1.edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/ise_g1/panonimbus_g1.edif
+	@echo "=== PanoNimbus g1 Synthesis Summary ==="
+	@grep -E "Number of cells:|LUT|FD|RAMB16|MULT18X18|DCM_SP|RAM16X1D" $(BUILD_DIR)/ise_g1/yosys_g1.log | tail -n 30
+
+ise-g1: constraints/pano_g1.ucf
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR)/ise_g1 && \
+	ngdbuild -aul -p $(G1_PART) -uc ../../constraints/pano_g1.ucf panonimbus_g1.edif panonimbus_g1.ngd && \
+	map -p $(G1_PART) -timing -ol high -xe n -register_duplication on -pr b -w -o panonimbus_g1_map.ncd panonimbus_g1.ngd panonimbus_g1.pcf && \
+	par -ol high -xe n -w panonimbus_g1_map.ncd panonimbus_g1.ncd panonimbus_g1.pcf && \
+	trce -v 3 -s 5 -n 5 -fastpaths panonimbus_g1.ncd panonimbus_g1.pcf -o panonimbus_g1.twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g Compress panonimbus_g1.ncd panonimbus_g1.bit panonimbus_g1.pcf && \
+	$(PYTHON) ../../tools/bit2bin.py panonimbus_g1.bit -o ../panonimbus_g1.bin
+	@grep -E "Timing errors:|0 errors|ERROR" $(BUILD_DIR)/ise_g1/panonimbus_g1.twr | head -n 10 || true
+
+bit-g1: yosys-g1 ise-g1
+
+spi-over-jtag-g1: $(BUILD_DIR) rtl/boards/g1/spi_over_jtag_g1.v constraints/spi_over_jtag_g1.ucf
+	@mkdir -p $(BUILD_DIR)/spi_jtag_g1/xst/projnav.tmp
+	@printf "verilog work \"../../rtl/boards/g1/spi_over_jtag_g1.v\"\n" > $(BUILD_DIR)/spi_jtag_g1/spi_over_jtag_g1.prj
+	@printf "set -tmpdir \"xst/projnav.tmp\"\nset -xsthdpdir \"xst\"\nrun -ifn spi_over_jtag_g1.prj -ifmt mixed -ofn spi_over_jtag_g1 -ofmt NGC -p $(G1_PART) -top spi_over_jtag_g1 -opt_mode Speed -opt_level 1 -use_new_parser yes\n" > $(BUILD_DIR)/spi_jtag_g1/spi_over_jtag_g1.xst
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR)/spi_jtag_g1 && \
+	xst -ifn spi_over_jtag_g1.xst -ofn spi_over_jtag_g1.syr && \
+	ngdbuild -p $(G1_PART) -uc ../../constraints/spi_over_jtag_g1.ucf spi_over_jtag_g1.ngc spi_over_jtag_g1.ngd && \
+	map -p $(G1_PART) -pr b -w -o spi_over_jtag_g1_map.ncd spi_over_jtag_g1.ngd spi_over_jtag_g1.pcf && \
+	par -w spi_over_jtag_g1_map.ncd spi_over_jtag_g1.ncd spi_over_jtag_g1.pcf && \
+	bitgen -w -g StartupClk:JtagClk spi_over_jtag_g1.ncd ../spi_over_jtag_g1.bit spi_over_jtag_g1.pcf
+	@ls -lh $(BUILD_DIR)/spi_over_jtag_g1.bit
+
 test-m6-pack:
 	$(PYTHON) tools/test_m6_pack.py
 

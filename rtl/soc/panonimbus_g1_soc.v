@@ -759,7 +759,8 @@ module panonimbus_g1_soc #(
         .BIOS_IN_EXT  (1),
         .L1_ADDR_BITS (10),
         .OSD_COMPACT  (1),
-        .MCLK_USB_12M (1)
+        .MCLK_USB_12M (1),
+        .CLK_DIV3     ((CLK_MHZ <= 18) ? 1 : 0)
     ) u_nimbus (
         .clk_cpu               (clk_25),
         .rst_n                 (rst_n),

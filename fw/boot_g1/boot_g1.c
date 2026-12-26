@@ -110,7 +110,7 @@ static void lpddr_calibrate(void)
 void boot_g1_main(void)
 {
     GPIO_OUT  = (1u << 2); /* Blue LED ON (active-low inverted in gpio_ctrl) */
-    UART_BAUD = 216u;      /* 25 MHz / 217 = 115207 baud */
+    UART_BAUD = 144u;      /* 16.667 MHz / 145 = 114943 baud (-0.22%) */
     u_puts("\n[G1-BOOT] ");
 
     lpddr_calibrate();

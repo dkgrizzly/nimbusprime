@@ -174,7 +174,7 @@ void board_init_all(void)
 #ifdef TARGET_G1
     /* Blue LED on during boot, release ISP1760 + USB2513 + KSZ8721BL resets */
     GPIO_OUT = GPIO_LED_B | GPIO_USB_RST_N | GPIO_UHUB_RST_N | GPIO_ETH_RST_N;
-    UART_BAUD = 216u; /* 25 MHz / 217 = 115207 baud */
+    UART_BAUD = 144u; /* 16.667 MHz / 145 = 114943 baud (-0.22%) */
 
     uart_puts("\n=== PanoNimbus G1 Control Plane (ID=0x");
     uart_puthex(SYS_ID);
@@ -185,7 +185,7 @@ void board_init_all(void)
     uart_puts("\n");
 
     /* Program IDT ICS307M-02LF for 108.000 MHz (1280x1024@60) & switch BUFGMUX */
-    REG32(I2C_AUD_BASE + I2C_DIV_OFF) = 62u;
+    REG32(I2C_AUD_BASE + I2C_DIV_OFF) = 41u;
     IDT_WORD_REG = IDT_WORD_108M;
     for (uint32_t t = 0u; t < 50000u; ++t) {
         if ((IDT_STAT_REG & IDT_STAT_BUSY) == 0u)

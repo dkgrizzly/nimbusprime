@@ -6,8 +6,8 @@ NET "osc_clk" TNM_NET = "osc_clk";
 TIMESPEC "TS_osc_clk" = PERIOD "osc_clk" 10 ns HIGH 50%;
 SYSTEM_JITTER = 500 ps;
 NET "osc_clk" LOC = U10 | IOSTANDARD = LVCMOS33;
-INST "u_clk_rst/u_dcm_sys" LOC = DCM_X2Y0;
-INST "u_clk_rst/u_dcm_usb" LOC = DCM_X2Y3;
+INST "u_clk_rst.u_dcm_sys" LOC = DCM_X2Y0;
+INST "u_clk_rst.u_dcm_usb" LOC = DCM_X2Y3;
 
 # IDT ICS307M-02LF Pixel Clock Synthesizer (108.000 MHz for 1280x1024@60Hz)
 NET "idt_sclk"   LOC = F2  | IOSTANDARD = LVCMOS33;
@@ -18,21 +18,11 @@ NET "idt_clk1"   LOC = J4  | IOSTANDARD = LVCMOS33 | CLOCK_DEDICATED_ROUTE = FAL
 NET "idt_clk1"   TNM_NET = "idt_clk1";
 TIMESPEC "TS_idt_clk1" = PERIOD "idt_clk1" 108.000 MHz HIGH 50%;
 
-NET "clk_25" TNM_NET = "tnm_g1_clk25";
-NET "clk_50" TNM_NET = "tnm_g1_clk50";
-NET "pix_clk" TNM_NET = "tnm_g1_pixclk";
-TIMESPEC "TS_cdc_clk25_to_pix"   = FROM "tnm_g1_clk25"  TO "tnm_g1_pixclk" TIG;
-TIMESPEC "TS_cdc_pix_to_clk25"   = FROM "tnm_g1_pixclk" TO "tnm_g1_clk25"  TIG;
-TIMESPEC "TS_cdc_clk25_to_idt"   = FROM "tnm_g1_clk25"  TO "idt_clk1"      TIG;
-TIMESPEC "TS_cdc_idt_to_clk25"   = FROM "idt_clk1"      TO "tnm_g1_clk25"  TIG;
-TIMESPEC "TS_cdc_clk25_to_clk24" = FROM "tnm_g1_clk25"  TO "u_clk_rst_clk_24_raw" TIG;
-TIMESPEC "TS_cdc_clk24_to_clk25" = FROM "u_clk_rst_clk_24_raw" TO "tnm_g1_clk25" TIG;
-TIMESPEC "TS_cdc_clk25_to_clk50" = FROM "tnm_g1_clk25"  TO "tnm_g1_clk50"  TIG;
-TIMESPEC "TS_cdc_clk50_to_clk25" = FROM "tnm_g1_clk50"  TO "tnm_g1_clk25"  TIG;
-TIMESPEC "TS_cdc_clk50_to_pix"   = FROM "tnm_g1_clk50"  TO "tnm_g1_pixclk" TIG;
-TIMESPEC "TS_cdc_pix_to_clk50"   = FROM "tnm_g1_pixclk" TO "tnm_g1_clk50"  TIG;
-TIMESPEC "TS_cdc_clk50_to_idt"   = FROM "tnm_g1_clk50"  TO "idt_clk1"      TIG;
-TIMESPEC "TS_cdc_idt_to_clk50"   = FROM "idt_clk1"      TO "tnm_g1_clk50"  TIG;
+# Async CDC timing exceptions (synchronous clk_100/clk_50/clk_25 remain fully timed!)
+TIMESPEC "TS_cdc_clk25_to_idt"   = FROM "u_clk_rst_clk_25_raw" TO "idt_clk1"      TIG;
+TIMESPEC "TS_cdc_idt_to_clk25"   = FROM "idt_clk1"             TO "u_clk_rst_clk_25_raw" TIG;
+TIMESPEC "TS_cdc_clk25_to_clk24" = FROM "u_clk_rst_clk_25_raw" TO "u_clk_rst_clk_24_raw" TIG;
+TIMESPEC "TS_cdc_clk24_to_clk25" = FROM "u_clk_rst_clk_24_raw" TO "u_clk_rst_clk_25_raw" TIG;
 
 # SPI Flash — M25P80 (1 MB) / Upgraded 4 MB SPI Flash
 NET "spi_cs_n" LOC = U3  | IOSTANDARD = LVCMOS33;
@@ -91,10 +81,10 @@ NET "eth_rxc" TNM_NET = "eth_rxc";
 TIMESPEC "TS_eth_rxc" = PERIOD "eth_rxc" 40 ns HIGH 50%;
 NET "eth_txc" TNM_NET = "eth_txc";
 TIMESPEC "TS_eth_txc" = PERIOD "eth_txc" 40 ns HIGH 50%;
-TIMESPEC "TS_cdc_clk25_to_rx" = FROM "tnm_g1_clk25" TO "eth_rxc" TIG;
-TIMESPEC "TS_cdc_rx_to_clk25" = FROM "eth_rxc" TO "tnm_g1_clk25" TIG;
-TIMESPEC "TS_cdc_clk25_to_tx" = FROM "tnm_g1_clk25" TO "eth_txc" TIG;
-TIMESPEC "TS_cdc_tx_to_clk25" = FROM "eth_txc" TO "tnm_g1_clk25" TIG;
+TIMESPEC "TS_cdc_clk25_to_rx" = FROM "u_clk_rst_clk_25_raw" TO "eth_rxc" TIG;
+TIMESPEC "TS_cdc_rx_to_clk25" = FROM "eth_rxc" TO "u_clk_rst_clk_25_raw" TIG;
+TIMESPEC "TS_cdc_clk25_to_tx" = FROM "u_clk_rst_clk_25_raw" TO "eth_txc" TIG;
+TIMESPEC "TS_cdc_tx_to_clk25" = FROM "eth_txc" TO "u_clk_rst_clk_25_raw" TIG;
 
 # USB Host — NXP ISP1760BE & USB Hub — SMSC USB2513
 NET "usb_cs_n"    LOC = R12 | IOSTANDARD = LVCMOS33;

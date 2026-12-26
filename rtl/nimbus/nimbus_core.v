@@ -8,7 +8,8 @@
 
 module nimbus_core #(
     parameter integer BIOS_IN_EXT  = 0,
-    parameter integer L1_ADDR_BITS = 12
+    parameter integer L1_ADDR_BITS = 12,
+    parameter integer CLK_DIV3     = 0  // 0 = 25 MHz (G2), 1 = 16.667 MHz (50/3 MHz, G1)
 ) (
     input  wire        clk,             // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -103,10 +104,11 @@ module nimbus_core #(
     wire cpu_rst_n = rst_n && !cpu_hold_rst_q;
 
     // -------------------------------------------------------------------------
-    // Exact Bresenham Clock Dividers from 25.000 MHz:
-    //   - 8.000 MHz CPU pacing: +8 mod 25 (8 enables every 25 cycles)
-    //   - 2.000 MHz PCB Timers: +2 mod 25 (2 ticks every 25 cycles)
-    // -------------------------------------------------------------------------
+    // Exact Bresenham Clock Dividers:
+    //   CLK_DIV3=0 (25.000 MHz): 8.000 MHz = +8/25, 2.000 MHz = +2/25
+    //   CLK_DIV3=1 (16.667 MHz): 8.000 MHz = +12/25, 2.000 MHz = +3/25
+    localparam [4:0] PACE_STEP = (CLK_DIV3 != 0) ? 5'd12 : 5'd8;
+    localparam [4:0] TMR2_STEP = (CLK_DIV3 != 0) ? 5'd3  : 5'd2;
     reg [4:0] pace_acc;
     reg       pace_ce;
     reg [4:0] tmr2_acc;
@@ -119,19 +121,19 @@ module nimbus_core #(
             tmr2_acc      <= 5'd0;
             tmr_tick_2mhz <= 1'b0;
         end else begin
-            if (pace_acc + 5'd8 >= 5'd25) begin
-                pace_acc <= pace_acc + 5'd8 - 5'd25;
+            if (pace_acc + PACE_STEP >= 5'd25) begin
+                pace_acc <= pace_acc + PACE_STEP - 5'd25;
                 pace_ce  <= 1'b1;
             end else begin
-                pace_acc <= pace_acc + 5'd8;
+                pace_acc <= pace_acc + PACE_STEP;
                 pace_ce  <= 1'b0;
             end
 
-            if (tmr2_acc + 5'd2 >= 5'd25) begin
-                tmr2_acc      <= tmr2_acc + 5'd2 - 5'd25;
+            if (tmr2_acc + TMR2_STEP >= 5'd25) begin
+                tmr2_acc      <= tmr2_acc + TMR2_STEP - 5'd25;
                 tmr_tick_2mhz <= 1'b1;
             end else begin
-                tmr2_acc      <= tmr2_acc + 5'd2;
+                tmr2_acc      <= tmr2_acc + TMR2_STEP;
                 tmr_tick_2mhz <= 1'b0;
             end
         end

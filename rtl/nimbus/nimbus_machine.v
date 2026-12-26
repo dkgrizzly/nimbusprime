@@ -10,7 +10,8 @@ module nimbus_machine #(
     parameter integer BIOS_IN_EXT  = 0,
     parameter integer L1_ADDR_BITS = 12,
     parameter integer OSD_COMPACT  = 0,
-    parameter integer MCLK_USB_12M = 0
+    parameter integer MCLK_USB_12M = 0,
+    parameter integer CLK_DIV3     = 0
 ) (
     input  wire        clk_cpu,          // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -147,17 +148,18 @@ module nimbus_machine #(
 );
 
     // 2.000 MHz Bresenham tick for AY-3-8910 PSG
+    localparam [4:0] PSG_STEP = (CLK_DIV3 != 0) ? 5'd3 : 5'd2;
     reg [4:0] psg_acc;
     reg       tick_2mhz;
     always @(posedge clk_cpu or negedge rst_n) begin
         if (!rst_n) begin
             psg_acc   <= 5'd0;
             tick_2mhz <= 1'b0;
-        end else if (psg_acc + 5'd2 >= 5'd25) begin
-            psg_acc   <= psg_acc + 5'd2 - 5'd25;
+        end else if (psg_acc + PSG_STEP >= 5'd25) begin
+            psg_acc   <= psg_acc + PSG_STEP - 5'd25;
             tick_2mhz <= 1'b1;
         end else begin
-            psg_acc   <= psg_acc + 5'd2;
+            psg_acc   <= psg_acc + PSG_STEP;
             tick_2mhz <= 1'b0;
         end
     end
@@ -209,7 +211,8 @@ module nimbus_machine #(
 
     nimbus_core #(
         .BIOS_IN_EXT  (BIOS_IN_EXT),
-        .L1_ADDR_BITS (L1_ADDR_BITS)
+        .L1_ADDR_BITS (L1_ADDR_BITS),
+        .CLK_DIV3     (CLK_DIV3)
     ) u_core (
         .clk                 (clk_cpu),
         .rst_n               (rst_n),
