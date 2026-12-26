@@ -66,6 +66,7 @@ static int i2c_write2(uint32_t base, uint8_t addr7, uint8_t b0, uint8_t b1)
     return (err == 0u) ? 0 : -1;
 }
 
+#ifndef TARGET_G1
 /* Chrontel CH7301C 1280x1024@60 (108.000 MHz, >65 MHz high-clock mode)
  * Enables BOTH TMDS DVI and Analog VGA DAC simultaneously (0x21=0x09, 0x49=0xC0). */
 static void ch7301_init_addr(uint8_t addr7)
@@ -80,6 +81,7 @@ static void ch7301_init_addr(uint8_t addr7)
     i2c_write2(I2C_ENC_BASE, addr7, 0x48u, 0x18u); /* Test/bias normal */
     i2c_write2(I2C_ENC_BASE, addr7, 0x49u, 0xC0u); /* Power up DVI TMDS + RGB DACs */
 }
+#endif
 
 /* Wolfson WM8750BL 48 kHz 16-bit Philips I2S slave codec init (I2C addr 0x1A) */
 static void wm8750_reg(uint8_t reg7, uint16_t val9)
@@ -95,7 +97,11 @@ static void wm8750_init(void)
     wm8750_reg(25u, 0x0C0u); /* VMID=50k, VREF=1 */
     wm8750_reg(26u, 0x1E0u); /* DACL/R + LOUT1/ROUT1/LOUT2/ROUT2 power up */
     wm8750_reg(7u,  0x002u); /* 16-bit Philips I2S slave */
+#ifdef TARGET_G1
+    wm8750_reg(8u,  0x001u); /* 12.000 MHz USB mode -> 48 kHz exact (250fs) */
+#else
     wm8750_reg(8u,  0x000u); /* 12.288 MHz MCLK -> 48 kHz normal mode */
+#endif
     wm8750_reg(34u, 0x100u); /* Left DAC -> Left Mixer */
     wm8750_reg(37u, 0x100u); /* Right DAC -> Right Mixer */
     wm8750_reg(2u,  0x179u); /* LOUT1 0 dB */
@@ -105,6 +111,7 @@ static void wm8750_init(void)
     wm8750_reg(5u,  0x000u); /* Unmute DAC */
 }
 
+#ifndef TARGET_G1
 /* DDR2 initialization wait and rd_tap read-eye verification */
 static void ddr2_calibrate(void)
 {
@@ -136,6 +143,7 @@ static void ddr2_calibrate(void)
     uart_putc((char)('0' + best_tap));
     uart_puts("\n");
 }
+#endif
 
 void nmb_apply_ctrl(void)
 {
@@ -163,6 +171,34 @@ void nmb_reset_pulse(void)
 
 void board_init_all(void)
 {
+#ifdef TARGET_G1
+    /* Blue LED on during boot, release ISP1760 + USB2513 + KSZ8721BL resets */
+    GPIO_OUT = GPIO_LED_B | GPIO_USB_RST_N | GPIO_UHUB_RST_N | GPIO_ETH_RST_N;
+    UART_BAUD = 216u; /* 25 MHz / 217 = 115207 baud */
+
+    uart_puts("\n=== PanoNimbus G1 Control Plane (ID=0x");
+    uart_puthex(SYS_ID);
+    uart_puts(") ===\n");
+
+    uart_puts("[LPDDR] boot_g1 calibrated tap=");
+    uart_putc((char)('0' + (SYS_RD_TAP & 7u)));
+    uart_puts("\n");
+
+    /* Program IDT ICS307M-02LF for 108.000 MHz (1280x1024@60) & switch BUFGMUX */
+    REG32(I2C_AUD_BASE + I2C_DIV_OFF) = 62u;
+    IDT_WORD_REG = IDT_WORD_108M;
+    for (uint32_t t = 0u; t < 50000u; ++t) {
+        if ((IDT_STAT_REG & IDT_STAT_BUSY) == 0u)
+            break;
+    }
+    delay_us(5000u);
+    NMB_CTRL |= NMB_CTRL_VID_DYN;
+
+    /* Initialize WM8750BL I2S Audio Codec (12.000 MHz USB mode -> 48 kHz) */
+    wm8750_init();
+
+    GPIO_OUT = GPIO_LED_G | GPIO_USB_RST_N | GPIO_UHUB_RST_N | GPIO_ETH_RST_N;
+#else
     /* Blue LED on during boot, release USB2514 hub reset (eth_rst_n is hardwired HIGH in RTL) */
     GPIO_OUT = GPIO_LED_B | GPIO_UHUB_RST_N;
 
@@ -182,4 +218,5 @@ void board_init_all(void)
     wm8750_init();
 
     GPIO_OUT = GPIO_LED_G | GPIO_UHUB_RST_N;
+#endif
 }

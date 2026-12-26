@@ -217,8 +217,13 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
     } else if (tgt == TFTP_TGT_BIOS && byte_len <= 65536u) {
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
         uint32_t words = (byte_len + 3u) >> 2;
-        for (uint32_t w = 0u; w < words; ++w)
+        for (uint32_t w = 0u; w < words; ++w) {
+#ifdef TARGET_G1
+            REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
+#else
             NMB_ROM_WORD(w) = REG32(DDR2_STAGING + (w << 2));
+#endif
+        }
         nmb_reset_pulse();
         uart_puts("[NET] Loaded custom BIOS via Ethernet\n");
     }
@@ -228,7 +233,7 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
 static void store_upload_bytes(uint8_t tgt, uint32_t off, const uint8_t *data, uint32_t len)
 {
     uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
-    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? RAMDISK_BYTES : (16u * 1024u * 1024u);
+    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? RAMDISK_BYTES : DDR2_STAGING_MAX;
     for (uint32_t i = 0u; i < len && (off + i) < max_len; ++i) {
         uint32_t a = base + off + i;
         uint32_t w = REG32(a & ~3u);
@@ -368,14 +373,22 @@ static void handle_tcp(const uint8_t src_mac[6], const uint8_t src_ip[4],
         } else if (str_starts(pay, plen, "GET ")) {
             static const char hdr_p1[] =
                 "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
+#ifdef TARGET_G1
+                "{\"product\":\"PanoNimbus-G1\",\"video\":\"1280x1024\",\"ramdisk_mb\":24,\"ramdisk_mode\":\"";
+#else
                 "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
+#endif
             static const char hdr_p2[] = "\",\"fpu_8087\":";
             static const char hdr_p3[] = ",\"ibm_util\":";
             static const char hdr_p4[] = ",\"status\":\"ok\"}\n";
             uint8_t rbuf[200];
             uint16_t rlen = 0u;
             for (uint32_t i = 0u; hdr_p1[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p1[i];
+#ifdef TARGET_G1
+            const char *rm = g_pn.ramdisk_mode ? "1x24M" : "2x12M";
+#else
             const char *rm = g_pn.ramdisk_mode ? "1x64M" : "2x32M";
+#endif
             for (uint32_t i = 0u; rm[i]; ++i) rbuf[rlen++] = (uint8_t)rm[i];
             for (uint32_t i = 0u; hdr_p2[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p2[i];
             rbuf[rlen++] = g_pn.fpu_en ? '1' : '0';

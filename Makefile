@@ -38,6 +38,7 @@ RV_GCC         := $(RV_PREFIX)gcc
 RV_OBJCOPY     := $(RV_PREFIX)objcopy
 RV_SIZE        := $(RV_PREFIX)size
 RV_ARCH        := -march=rv32ic_zicsr -mabi=ilp32
+RV_ARCH_G1     := -march=rv32ic_zicsr_zifencei -mabi=ilp32
 
 BUILD_DIR      := build
 
@@ -96,6 +97,21 @@ NIMBUS_M3_SRCS := \
 	rtl/nimbus/nimbus_sasi_if.v \
 	rtl/nimbus/nimbus_ibm_util.v \
 	rtl/nimbus/nimbus_machine.v
+
+CTRL_FW_G1_SRCS := \
+	fw/ctrl/start.S \
+	fw/ctrl/board_init.c \
+	fw/ctrl/spi_flash.c \
+	fw/ctrl/blk_srv.c \
+	fw/ctrl/fpu8087.c \
+	fw/ctrl/usb_isp1760_g1.c \
+	fw/ctrl/kvm_osd.c \
+	fw/ctrl/net_eth.c \
+	fw/ctrl/main.c
+
+BOOT_G1_SRCS := \
+	fw/boot_g1/start_g1.S \
+	fw/boot_g1/boot_g1.c
 
 CTRL_FW_SRCS := \
 	fw/ctrl/start.S \
@@ -277,6 +293,21 @@ ctrl-fw: $(BUILD_DIR) $(CTRL_FW_SRCS) $(TCM_LD) fw/ctrl/regs.h
 	$(RV_SIZE) $(BUILD_DIR)/ctrl_fw.elf
 	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/ctrl_fw.hex --words $(TCM_WORDS) $(BUILD_DIR)/ctrl_fw.bin
 
+boot-g1-fw: $(BUILD_DIR) $(BOOT_G1_SRCS) fw/boot_g1/boot_g1.ld
+	$(RV_GCC) $(RV_ARCH_G1) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
+		-Wl,--no-warn-rwx-segments \
+		-T fw/boot_g1/boot_g1.ld $(BOOT_G1_SRCS) -lgcc -o $(BUILD_DIR)/boot_g1.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot_g1.elf $(BUILD_DIR)/boot_g1.bin
+	$(RV_SIZE) $(BUILD_DIR)/boot_g1.elf
+	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/boot_g1.hex --words 2048 $(BUILD_DIR)/boot_g1.bin
+
+ctrl-fw-g1: $(BUILD_DIR) $(CTRL_FW_G1_SRCS) fw/ctrl/ctrl_g1.ld fw/ctrl/regs.h
+	$(RV_GCC) $(RV_ARCH_G1) -DTARGET_G1 -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
+		-Wl,--no-warn-rwx-segments \
+		-Ifw/ctrl -T fw/ctrl/ctrl_g1.ld $(CTRL_FW_G1_SRCS) -lgcc -o $(BUILD_DIR)/ctrl_fw_g1.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/ctrl_fw_g1.elf $(BUILD_DIR)/ctrl_fw_g1.bin
+	$(RV_SIZE) $(BUILD_DIR)/ctrl_fw_g1.elf
+
 test-m4-soc: ctrl-fw
 	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
 	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
@@ -337,6 +368,12 @@ test-m9-g1-elab:
 	$(VERILATOR) --lint-only --no-timing -DSIMULATION $(VERILATOR_WARNS) -Wno-STMTDLY -Wno-MULTIDRIVEN \
 		$(HAZARD3_INC) --top-module panonimbus_g1_top $(G1_TOP_SRCS)
 	@echo "PASS: panonimbus_g1_top (G1 XC3S1600E-5FGG320C) elaborated cleanly!"
+
+test-m10-g1-soc: boot-g1-fw ctrl-fw-g1
+	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) --Mdir $(BUILD_DIR)/obj_m10_g1 --top-module panonimbus_g1_sim_top \
+		$(G1_SOC_SRCS) sim/tb/panonimbus_g1_sim_top.v sim/verilator/tb_panonimbus_g1_soc.cpp
+	$(BUILD_DIR)/obj_m10_g1/Vpanonimbus_g1_sim_top
 
 G2_SYNTH_SRCS := \
 	$(SOC_SRCS) \

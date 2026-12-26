@@ -27,7 +27,12 @@ static void osd_puthex16(uint32_t row, uint32_t col, uint16_t v, uint8_t attr)
 
 void kvm_osd_init(void)
 {
-    for (uint32_t c = 0u; c < 80u * 32u; ++c)
+#ifdef TARGET_G1
+    const uint32_t cells = 80u * 25u;
+#else
+    const uint32_t cells = 80u * 32u;
+#endif
+    for (uint32_t c = 0u; c < cells; ++c)
         NMB_OSD_CELL(c) = 0x0020u; /* Transparent */
 }
 
@@ -46,7 +51,11 @@ void kvm_osd_redraw(void)
     osd_puts_at(4u, 12u, "PanoNimbus PC-186 Control OSD (1280x1024 DVI-I/VGA)", hdr);
 
     osd_puts_at(6u, 12u, "Board : ", bg);
+#ifdef TARGET_G1
+    osd_puts_at(6u, 20u, "Panologic G1 (XC3S1600E)", hi);
+#else
     osd_puts_at(6u, 20u, (SYS_ID == SYS_ID_G2C) ? "Panologic G2 Rev C (LX100)" : "Panologic G2 Rev B (LX150)", hi);
+#endif
 
     osd_puts_at(7u, 12u, "BIOS  : ", bg);
     osd_puts_at(7u, 20u, g_pn.bios_names[g_pn.bios_slot][0] ? g_pn.bios_names[g_pn.bios_slot] : "v1.32f", hi);
@@ -61,7 +70,11 @@ void kvm_osd_redraw(void)
     osd_puts_at(10u, 20u, g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "Mounted (DDR2)") : "(Empty)", hi);
 
     osd_puts_at(11u, 12u, "RAMDsk: ", bg);
+#ifdef TARGET_G1
+    osd_puts_at(11u, 20u, g_pn.ramdisk_mode ? "24 MB (1x24M SASI)" : "24 MB (2x12M SASI)", hi);
+#else
     osd_puts_at(11u, 20u, g_pn.ramdisk_mode ? "64 MB (1x64M SASI)" : "64 MB (2x32M SASI)", hi);
+#endif
 
     osd_puts_at(12u, 12u, "8087  : ", bg);
     osd_puts_at(12u, 20u, g_pn.fpu_en ? "ON " : "OFF", hi);
@@ -143,7 +156,11 @@ void kvm_osd_poll(void)
     } else if (c == 'd') {
         blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
         kvm_osd_redraw();
+#ifdef TARGET_G1
+        uart_puts(g_pn.ramdisk_mode ? "[DSK] 1x24M\n" : "[DSK] 2x12M\n");
+#else
         uart_puts(g_pn.ramdisk_mode ? "[DSK] 1x64M\n" : "[DSK] 2x32M\n");
+#endif
     } else if (c == 'f') {
         g_pn.fpu_en ^= 1u;
         nmb_apply_ctrl();

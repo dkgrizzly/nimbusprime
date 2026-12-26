@@ -18,6 +18,7 @@
 #define SYS_TIME_HI       REG32(SYS_BASE + 0x14u)
 #define SYS_RD_TAP        REG32(SYS_BASE + 0x28u)
 
+#define SYS_ID_G1         0x504E0101u
 #define SYS_ID_G2B        0x504E0201u
 #define SYS_ID_G2C        0x504E0202u
 #define SYS_STAT_MEM_DONE (1u << 1)
@@ -33,7 +34,13 @@
 #define GPIO_LED_R        (1u << 0)
 #define GPIO_LED_G        (1u << 1)
 #define GPIO_LED_B        (1u << 2)
+#ifdef TARGET_G1
+#define GPIO_USB_RST_N    (1u << 4)
+#define GPIO_UHUB_RST_N   (1u << 5)
+#define GPIO_ETH_RST_N    (1u << 6)
+#else
 #define GPIO_UHUB_RST_N   (1u << 4)
+#endif
 #define UART_TX_FULL      (1u << 0)
 #define UART_RX_EMPTY     (1u << 2)
 #define UART_RX_VALID     (1u << 8)
@@ -48,6 +55,10 @@
 /* Dual I2C Masters: WM8750BL Audio (0x1000_3000) & CH7301C Video (0x1000_4000) */
 #define I2C_AUD_BASE      0x10003000u
 #define I2C_ENC_BASE      0x10004000u
+#define IDT_WORD_REG      REG32(I2C_AUD_BASE + 0x00u)
+#define IDT_STAT_REG      REG32(I2C_AUD_BASE + 0x04u)
+#define IDT_STAT_BUSY     (1u << 0)
+#define IDT_WORD_108M     0x31170Au /* 24.000 MHz -> 108.000 MHz exact (OD=2, VDW=46, RDW=10) */
 #define I2C_DIV_OFF       0x10u
 #define I2C_CMD_OFF       0x14u
 #define I2C_STAT_OFF      0x18u
@@ -153,18 +164,33 @@
 #define USB_TX_BUF(w)     REG32(USB_BASE + 0x400u + ((uint32_t)(w) << 2))
 #define USB_RX_BUF(w)     REG32(USB_BASE + 0x800u + ((uint32_t)(w) << 2))
 
-/* 128 MB DDR2 Memory Map (0x8000_0000) */
+/* External RAM Memory Map (0x8000_0000): 32 MB LPDDR (G1) / 128 MB DDR2 (G2) */
 #define DDR2_BASE         0x80000000u
 #define DDR2_NIMBUS_RAM   0x80000000u /* 1.5 MB: Nimbus PC-186 Main RAM */
+#ifdef TARGET_G1
+#define NMB_BIOS_DDR      0x80180000u /* 64 KB: Active Nimbus BIOS ROM (LPDDR XIP via L1) */
+#define DDR2_FLOPPY_A     0x80200000u /* 1.0 MB: Drive A: raw 720 KB image */
+#define DDR2_FLOPPY_B     0x80300000u /* 1.0 MB: Drive B: raw 720 KB image */
+#define DDR2_STAGING      0x80400000u /* 4.0 MB: USB/TFTP/HTTP staging */
+#define DDR2_STAGING_MAX  (4u * 1024u * 1024u)
+#define DDR2_RAMDISK      0x80800000u /* 24  MB: SASI RAMDisk (0x8080_0000..0x81FF_FFFF) */
+#define DDR2_SASI_HD      DDR2_RAMDISK
+#define RAMDISK_BYTES     (24u * 1024u * 1024u)
+#define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 49152 sectors */
+#define RAMDISK_LUN_BYTES (12u * 1024u * 1024u)
+#define RAMDISK_LUN32_SEC 24576u /* 12 MB per LUN (2x12 MB default) */
+#else
 #define DDR2_FLOPPY_A     0x80200000u /* 1.0 MB: Drive A: raw 720 KB image */
 #define DDR2_FLOPPY_B     0x80300000u /* 1.0 MB: Drive B: raw 720 KB image */
 #define DDR2_STAGING      0x80400000u /* 16  MB: USB/TFTP/HTTP staging & DDR2 test */
+#define DDR2_STAGING_MAX  (16u * 1024u * 1024u)
 #define DDR2_RAMDISK      0x82000000u /* 64  MB: SASI RAMDisk (0x8200_0000..0x85FF_FFFF) */
 #define DDR2_SASI_HD      DDR2_RAMDISK
 #define RAMDISK_BYTES     (64u * 1024u * 1024u)
 #define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 131072 sectors */
 #define RAMDISK_LUN_BYTES (32u * 1024u * 1024u)
 #define RAMDISK_LUN32_SEC 65535u /* Max 16-bit sector count for MS-DOS 3.10C FAT16 */
+#endif
 
 /* SPI Flash Partition Magic Constants (NO floppies stored in SPI!) */
 #define PNRM_MAGIC        0x504E524Du /* "PNRM" BIOS Pack */

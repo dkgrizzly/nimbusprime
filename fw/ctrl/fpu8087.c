@@ -137,7 +137,11 @@ static uint8_t read_nmb_byte(uint32_t lin20, uint8_t mcu80)
     uint8_t is_rom = 0u;
     uint32_t phys = nmb_phys_addr(lin20, mcu80, &is_rom);
     if (phys == 0xFFFFFFFFu) return 0xFFu;
+#ifdef TARGET_G1
+    uint32_t addr = (is_rom ? NMB_BIOS_DDR : DDR2_NIMBUS_RAM) + phys;
+#else
     uint32_t addr = (is_rom ? NMB_ROM_BASE : DDR2_NIMBUS_RAM) + phys;
+#endif
     uint32_t w = REG32(addr & ~3u);
     return (uint8_t)((w >> ((addr & 3u) << 3)) & 0xFFu);
 }

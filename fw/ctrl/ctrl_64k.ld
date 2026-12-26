@@ -14,9 +14,14 @@ SECTIONS {
         *(.rodata .rodata.*)
     } > TCM
 
+    __sidata = LOADADDR(.data);
+
     .data : ALIGN(4) {
+        __sdata = .;
         *(.data .data.*)
         *(.sdata .sdata.*)
+        . = ALIGN(4);
+        __edata = .;
     } > TCM
 
     .bss (NOLOAD) : ALIGN(4) {
