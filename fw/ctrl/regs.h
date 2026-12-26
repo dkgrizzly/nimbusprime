@@ -87,6 +87,9 @@
 #define ETH_CTRL_RST      (1u << 31)
 #define ETH_STAT_RX_AVAIL (1u << 0)
 #define ETH_STAT_TX_READY (1u << 1)
+#define ETH_STAT_MDIO_BSY (1u << 2)
+#define ETH_STAT_PHY_LINK (1u << 3)
+#define ETH_MDIO_READ     (1u << 10)
 
 /* RM Nimbus AHB-Lite Control Bridge (0x1000_6000) */
 #define NMB_BASE          0x10006000u
@@ -231,6 +234,7 @@ void     delay_us(uint32_t us);
 void     uart_putc(char c);
 void     uart_puts(const char *s);
 void     uart_puthex(uint32_t v);
+void     uart_put_ip(const uint8_t ip[4]);
 int      uart_getc_nb(void);
 void     board_init_all(void);
 void     nmb_apply_ctrl(void);

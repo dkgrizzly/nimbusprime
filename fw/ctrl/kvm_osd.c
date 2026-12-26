@@ -48,6 +48,44 @@ static void osd_puthex16(uint32_t row, uint32_t col, uint16_t v, uint8_t attr)
         osd_put_cell(row, col++, h[(v >> (i * 4)) & 0xFu], attr);
 }
 
+static uint32_t osd_put_dec(uint32_t row, uint32_t col, uint8_t v, uint8_t attr)
+{
+    char buf[3];
+    uint32_t n = 0u;
+    if (v >= 100u) {
+        buf[n++] = (char)('0' + (v / 100u));
+        v = (uint8_t)(v % 100u);
+        buf[n++] = (char)('0' + (v / 10u));
+        v = (uint8_t)(v % 10u);
+    } else if (v >= 10u) {
+        buf[n++] = (char)('0' + (v / 10u));
+        v = (uint8_t)(v % 10u);
+    }
+    buf[n++] = (char)('0' + v);
+    for (uint32_t i = 0u; i < n && col < 80u; ++i)
+        osd_put_cell(row, col++, buf[i], attr);
+    return col;
+}
+
+void uart_put_ip(const uint8_t ip[4])
+{
+    for (int i = 0; i < 4; ++i) {
+        uint8_t v = ip[i];
+        if (v >= 100u) {
+            uart_putc((char)('0' + (v / 100u)));
+            v = (uint8_t)(v % 100u);
+            uart_putc((char)('0' + (v / 10u)));
+            v = (uint8_t)(v % 10u);
+        } else if (v >= 10u) {
+            uart_putc((char)('0' + (v / 10u)));
+            v = (uint8_t)(v % 10u);
+        }
+        uart_putc((char)('0' + v));
+        if (i < 3)
+            uart_putc('.');
+    }
+}
+
 void kvm_osd_init(void)
 {
 #ifdef TARGET_G1
@@ -112,7 +150,19 @@ void kvm_osd_redraw(void)
     osd_puts_at(13u, 20u, g_pn.usb_ready ? (g_pn.usb_msc_ok ? "HS Hub + MSC" : "HS Hub Ready") : "No Device", hi);
 
     osd_puts_at(14u, 12u, "Net   : ", bg);
-    osd_puts_at(14u, 20u, g_pn.eth_link ? "192.0.2.186 (TFTP/HTTP/SIOB)" : "Down", hi);
+    if (!g_pn.eth_link) {
+        osd_puts_at(14u, 20u, "Link Wait...", hi);
+    } else if (g_pn.ip[0] == 0u) {
+        osd_puts_at(14u, 20u, "DHCP...", hi);
+    } else {
+        uint32_t col = 20u;
+        for (int i = 0; i < 4; ++i) {
+            col = osd_put_dec(14u, col, g_pn.ip[i], hi);
+            if (i < 3)
+                osd_put_cell(14u, col++, '.', hi);
+        }
+        osd_puts_at(14u, col, " [TFTP/HTTP/SIOB]", hi);
+    }
 
     uint32_t csip = NMB_DBG_CSIP;
     osd_puts_at(15u, 12u, "CS:IP : ", bg);
@@ -390,6 +440,8 @@ static void kvm_osd_exec_cmd(uint8_t c)
     } else if (c == '?') {
         uart_puts("[STAT] CS:IP=0x");
         uart_puthex(NMB_DBG_CSIP);
+        uart_puts(" IP=");
+        uart_put_ip(g_pn.ip);
         uart_puts(" DRV_A=");
         uart_putc(g_pn.drv_present[0] ? '1' : '0');
         uart_puts(" BIOS=");

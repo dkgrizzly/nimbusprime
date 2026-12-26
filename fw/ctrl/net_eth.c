@@ -18,14 +18,37 @@
 #define PORT_HTTP      80u
 #define PORT_SIO_B     6186u
 #define PORT_KVM_UDP   6187u
+#define PORT_DHCP_S    67u
+#define PORT_DHCP_C    68u
+
+#define DHCP_XID       0x504E4D31u /* "PNM1" */
+#define DHCP_COOKIE    0x63825363u
 
 #define TFTP_OP_WRQ    2u
 #define TFTP_OP_DATA   3u
 #define TFTP_OP_ACK    4u
 #define TFTP_OP_ERR    5u
 
+enum {
+    NET_READY = 0,
+    NET_WAIT_LINK = 1,
+    NET_LINK_SETTLE = 2,
+    NET_DHCP_DISC = 3,
+    NET_DHCP_REQ = 4
+};
+
 static uint8_t  g_rx_buf[1536];
 static uint8_t  g_tx_buf[1536];
+
+/* PHY Link & DHCP State */
+static uint8_t  g_phy_found = 0u;
+static uint8_t  g_phy_addr  = 1u;
+static uint8_t  g_net_state = NET_READY;
+static uint8_t  g_dhcp_offer_ip[4];
+static uint8_t  g_dhcp_srv[4];
+static uint32_t g_net_t_poll  = 0u;
+static uint32_t g_net_t_state = 0u;
+static uint32_t g_net_t_tx    = 0u;
 
 /* TFTP Upload Session State */
 enum { TFTP_TGT_NONE = 0, TFTP_TGT_DRVA = 1, TFTP_TGT_DRVB = 2, TFTP_TGT_SASI = 3, TFTP_TGT_BIOS = 4 };
@@ -122,7 +145,10 @@ static void eth_tx(const uint8_t *buf, uint16_t len)
     }
     if (len > 1514u)
         len = 1514u;
+    uint32_t t0 = SYS_TIME_LO;
     while ((ETH_STATUS & ETH_STAT_TX_READY) == 0u) {
+        if ((uint32_t)(SYS_TIME_LO - t0) > 100000u)
+            return;
     }
     uint16_t words = (uint16_t)((len + 3u) >> 2);
     for (uint16_t w = 0u; w < words; ++w) {
@@ -441,6 +467,184 @@ static void handle_tcp(const uint8_t src_mac[6], const uint8_t src_ip[4],
     }
 }
 
+static void mem_zero(uint8_t *dst, uint32_t n)
+{
+    for (uint32_t i = 0u; i < n; ++i) dst[i] = 0u;
+}
+
+static int mdio_wait(void)
+{
+    uint32_t t0 = SYS_TIME_LO;
+    while ((ETH_STATUS & ETH_STAT_MDIO_BSY) != 0u) {
+        if ((uint32_t)(SYS_TIME_LO - t0) > 5000u)
+            return -1;
+    }
+    return 0;
+}
+
+static uint16_t mdio_read(uint8_t phy, uint8_t reg)
+{
+    if (mdio_wait() != 0)
+        return 0xFFFFu;
+    ETH_MDIO_CMD = (((uint32_t)phy & 0x1Fu) << 5) | (reg & 0x1Fu) | ETH_MDIO_READ;
+    if (mdio_wait() != 0)
+        return 0xFFFFu;
+    return (uint16_t)(ETH_MDIO_DATA & 0xFFFFu);
+}
+
+static void mdio_write(uint8_t phy, uint8_t reg, uint16_t val)
+{
+    if (mdio_wait() != 0)
+        return;
+    ETH_MDIO_CMD = ((uint32_t)val << 16) | (((uint32_t)phy & 0x1Fu) << 5) | (reg & 0x1Fu);
+    (void)mdio_wait();
+}
+
+static void eth_sync_speed(void)
+{
+#ifndef TARGET_G1
+    if (!g_phy_found)
+        return;
+    if (mdio_read(g_phy_addr, 2u) == 0x0141u) {
+        uint16_t ssr = mdio_read(g_phy_addr, 17u);
+        uint32_t ctrl = ETH_CTRL;
+        if (((ssr >> 14) & 3u) == 2u)
+            ctrl |= ETH_CTRL_GMII;
+        else
+            ctrl &= ~ETH_CTRL_GMII;
+        ETH_CTRL = ctrl;
+    }
+#endif
+}
+
+static int phy_link_up(void)
+{
+    if (!g_phy_found)
+        return 1;
+    (void)mdio_read(g_phy_addr, 1u);
+    uint16_t bmsr = mdio_read(g_phy_addr, 1u);
+    int up = (bmsr != 0xFFFFu && bmsr != 0x0000u && (bmsr & (1u << 2)) != 0u);
+    if (up)
+        eth_sync_speed();
+    return up;
+}
+
+static void send_grat_arp(void)
+{
+    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    mem_cp(g_tx_buf + 0u, bcast, 6u);
+    mem_cp(g_tx_buf + 6u, g_pn.mac, 6u);
+    wr_be16(g_tx_buf + 12u, ETH_TYPE_ARP);
+    uint8_t *rep = g_tx_buf + 14u;
+    wr_be16(rep + 0u, 1u);
+    wr_be16(rep + 2u, ETH_TYPE_IPV4);
+    rep[4] = 6u; rep[5] = 4u;
+    wr_be16(rep + 6u, 1u);
+    mem_cp(rep + 8u,  g_pn.mac, 6u);
+    mem_cp(rep + 14u, g_pn.ip,  4u);
+    mem_cp(rep + 18u, bcast,    6u);
+    mem_cp(rep + 24u, g_pn.ip,  4u);
+    eth_tx(g_tx_buf, 42u);
+}
+
+static void send_dhcp(uint8_t msg_type)
+{
+    static const uint8_t bcast[6] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+    static const uint8_t zero_ip[4] = { 0u, 0u, 0u, 0u };
+    static const uint8_t bcast_ip[4] = { 255u, 255u, 255u, 255u };
+    static const char host[] = "panonimbus";
+
+    uint8_t *d = g_tx_buf + 42u;
+    mem_zero(d, 300u);
+    d[0] = 1u; d[1] = 1u; d[2] = 6u; d[3] = 0u;
+    wr_be32(d + 4u, DHCP_XID);
+    wr_be16(d + 10u, 0x8000u); /* Broadcast flag */
+    mem_cp(d + 28u, g_pn.mac, 6u);
+    wr_be32(d + 236u, DHCP_COOKIE);
+
+    uint16_t o = 240u;
+    d[o++] = 53u; d[o++] = 1u; d[o++] = msg_type;
+    if (msg_type == 3u) {
+        d[o++] = 50u; d[o++] = 4u; mem_cp(d + o, g_dhcp_offer_ip, 4u); o = (uint16_t)(o + 4u);
+        d[o++] = 54u; d[o++] = 4u; mem_cp(d + o, g_dhcp_srv, 4u);      o = (uint16_t)(o + 4u);
+    }
+    d[o++] = 12u; d[o++] = 10u;
+    mem_cp(d + o, (const uint8_t *)host, 10u); o = (uint16_t)(o + 10u);
+    d[o++] = 55u; d[o++] = 2u; d[o++] = 1u; d[o++] = 3u;
+    d[o++] = 255u;
+    if (o < 300u)
+        o = 300u;
+
+    /* Build Ethernet + IPv4 + UDP header with src_ip = 0.0.0.0 */
+    mem_cp(g_tx_buf + 0u, bcast, 6u);
+    mem_cp(g_tx_buf + 6u, g_pn.mac, 6u);
+    wr_be16(g_tx_buf + 12u, ETH_TYPE_IPV4);
+    uint8_t *ip = g_tx_buf + 14u;
+    ip[0] = 0x45u; ip[1] = 0u;
+    wr_be16(ip + 2u, (uint16_t)(28u + o));
+    wr_be16(ip + 4u, 0x1860u);
+    wr_be16(ip + 6u, 0x4000u);
+    ip[8] = 64u; ip[9] = IP_PROTO_UDP;
+    ip[10] = 0u; ip[11] = 0u;
+    mem_cp(ip + 12u, zero_ip, 4u);
+    mem_cp(ip + 16u, bcast_ip, 4u);
+    wr_be16(ip + 10u, ip_csum(ip, 20u, 0u));
+
+    uint8_t *udp = g_tx_buf + 34u;
+    wr_be16(udp + 0u, PORT_DHCP_C);
+    wr_be16(udp + 2u, PORT_DHCP_S);
+    wr_be16(udp + 4u, (uint16_t)(8u + o));
+    wr_be16(udp + 6u, 0u);
+    eth_tx(g_tx_buf, (uint16_t)(42u + o));
+}
+
+static void handle_dhcp(const uint8_t src_ip[4], const uint8_t *pay, uint16_t plen)
+{
+    if (plen < 244u || pay[0] != 2u || rd_be32(pay + 4u) != DHCP_XID ||
+        rd_be32(pay + 236u) != DHCP_COOKIE)
+        return;
+
+    uint8_t msg_type = 0u;
+    uint8_t srv_id[4] = { 0u, 0u, 0u, 0u };
+    uint8_t has_srv = 0u;
+    uint16_t o = 240u;
+    while (o < plen) {
+        uint8_t opt = pay[o++];
+        if (opt == 255u) break;
+        if (opt == 0u) continue;
+        if (o >= plen) break;
+        uint8_t olen = pay[o++];
+        if ((uint16_t)(o + olen) > plen) break;
+        if (opt == 53u && olen >= 1u) {
+            msg_type = pay[o];
+        } else if (opt == 54u && olen >= 4u) {
+            mem_cp(srv_id, pay + o, 4u);
+            has_srv = 1u;
+        }
+        o = (uint16_t)(o + olen);
+    }
+
+    const uint8_t *yiaddr = pay + 16u;
+    if (yiaddr[0] == 0u && yiaddr[1] == 0u && yiaddr[2] == 0u && yiaddr[3] == 0u)
+        return;
+
+    if (msg_type == 2u && g_net_state == NET_DHCP_DISC) {
+        mem_cp(g_dhcp_offer_ip, yiaddr, 4u);
+        mem_cp(g_dhcp_srv, has_srv ? srv_id : src_ip, 4u);
+        g_net_state = NET_DHCP_REQ;
+        g_net_t_tx  = SYS_TIME_LO;
+        send_dhcp(3u);
+    } else if (msg_type == 5u && (g_net_state == NET_DHCP_REQ || g_net_state == NET_DHCP_DISC)) {
+        mem_cp(g_pn.ip, yiaddr, 4u);
+        g_net_state = NET_READY;
+        send_grat_arp();
+        uart_puts("[NET] DHCP IP ");
+        uart_put_ip(g_pn.ip);
+        uart_puts(" (TFTP:69 HTTP:80 SIOB:6186)\n");
+        kvm_osd_redraw();
+    }
+}
+
 void net_init(void)
 {
     /* Reset MAC rings safely without ever dropping eth_rst_n! */
@@ -449,14 +653,93 @@ void net_init(void)
     }
     ETH_CTRL = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN;
 
-    /* RFC 5737 TEST-NET-1 default static IPv4: 192.0.2.186 */
+    /* Scan MDIO addresses 1..31 then 0 for a real Ethernet PHY */
+    g_phy_found = 0u;
+    for (uint8_t a = 1u; a <= 32u; ++a) {
+        uint8_t p = (uint8_t)(a & 31u);
+        uint16_t id = mdio_read(p, 2u);
+        if (id != 0xFFFFu && id != 0x0000u) {
+            g_phy_addr  = p;
+            g_phy_found = 1u;
+            uint16_t bmcr = mdio_read(p, 0u);
+            if (bmcr != 0xFFFFu && (bmcr & 0x0C00u) != 0u)
+                mdio_write(p, 0u, (uint16_t)((bmcr & ~0x0C00u) | 0x1200u));
+            mem_zero(g_pn.ip, 4u);
+            g_pn.eth_link = 0u;
+            g_net_state   = NET_WAIT_LINK;
+            g_net_t_poll  = SYS_TIME_LO;
+            uart_puts("[NET] PHY addr=");
+            uart_puthex(p);
+            uart_puts(" ID=0x");
+            uart_puthex(id);
+            uart_puts(", waiting for link\n");
+            return;
+        }
+    }
+
+    /* No MDIO PHY (Verilator simulation): RFC 5737 TEST-NET-1 static IP 192.0.2.186 */
     g_pn.ip[0] = 192u; g_pn.ip[1] = 0u; g_pn.ip[2] = 2u; g_pn.ip[3] = 186u;
     g_pn.eth_link = 1u;
+    g_net_state   = NET_READY;
     uart_puts("[NET] Ethernet ready (IP 192.0.2.186, TFTP:69 HTTP:80 SIOB:6186)\n");
 }
 
 void net_poll(void)
 {
+    uint32_t now = SYS_TIME_LO;
+
+    /* Non-blocking MDIO link-up & DHCP state machine (real hardware only) */
+    if (g_phy_found) {
+        if (g_net_state == NET_WAIT_LINK) {
+            if ((uint32_t)(now - g_net_t_poll) >= 250000u) {
+                g_net_t_poll = now;
+                if (phy_link_up()) {
+                    g_pn.eth_link = 1u;
+                    g_net_state   = NET_LINK_SETTLE;
+                    g_net_t_state = now;
+                    uart_puts("[NET] Link UP, settling...\n");
+                    kvm_osd_redraw();
+                }
+            }
+        } else if (g_net_state == NET_LINK_SETTLE) {
+            if ((uint32_t)(now - g_net_t_state) >= 500000u) {
+                g_net_state   = NET_DHCP_DISC;
+                g_net_t_state = now;
+                g_net_t_tx    = now;
+                g_net_t_poll  = now;
+                send_dhcp(1u);
+            }
+        } else {
+            /* Periodic link-drop detection while leasing or active */
+            if ((uint32_t)(now - g_net_t_poll) >= 1000000u) {
+                g_net_t_poll = now;
+                if (!phy_link_up()) {
+                    mem_zero(g_pn.ip, 4u);
+                    g_pn.eth_link = 0u;
+                    g_net_state   = NET_WAIT_LINK;
+                    uart_puts("[NET] Link DOWN\n");
+                    kvm_osd_redraw();
+                    return;
+                }
+            }
+            if (g_net_state == NET_DHCP_DISC || g_net_state == NET_DHCP_REQ) {
+                if ((uint32_t)(now - g_net_t_state) >= 20000000u) {
+                    g_pn.ip[0] = 169u; g_pn.ip[1] = 254u;
+                    g_pn.ip[2] = g_pn.mac[4]; g_pn.ip[3] = g_pn.mac[5];
+                    g_net_state = NET_READY;
+                    send_grat_arp();
+                    uart_puts("[NET] DHCP timeout, APIPA ");
+                    uart_put_ip(g_pn.ip);
+                    uart_puts("\n");
+                    kvm_osd_redraw();
+                } else if ((uint32_t)(now - g_net_t_tx) >= 2000000u) {
+                    g_net_t_tx = now;
+                    send_dhcp((g_net_state == NET_DHCP_REQ) ? 3u : 1u);
+                }
+            }
+        }
+    }
+
     /* Forward any Nimbus Z80-SIO Ch B TX bytes out over UDP port 6186 */
     if (g_siob_peer_valid && (NMB_STAT & NMB_STAT_CHB_EMP) == 0u) {
         uint8_t sbuf[32];
@@ -476,6 +759,8 @@ void net_poll(void)
 
     uint16_t etype = rd_be16(g_rx_buf + 12u);
     if (etype == ETH_TYPE_ARP) {
+        if (g_pn.ip[0] == 0u)
+            return;
         const uint8_t *arp = g_rx_buf + 14u;
         if (rd_be16(arp + 6u) == 1u &&
             arp[24] == g_pn.ip[0] && arp[25] == g_pn.ip[1] &&
@@ -503,14 +788,24 @@ void net_poll(void)
     uint16_t ihl = (uint16_t)((ip[0] & 0x0Fu) * 4u);
     uint16_t tot = rd_be16(ip + 2u);
     if (ihl < 20u || tot < ihl || (int)(14u + tot) > len) return;
-    if (ip[16] != g_pn.ip[0] || ip[17] != g_pn.ip[1] ||
-        ip[18] != g_pn.ip[2] || ip[19] != g_pn.ip[3])
-        return;
 
     const uint8_t *src_mac = g_rx_buf + 6u;
     const uint8_t *src_ip  = ip + 12u;
     const uint8_t *pay     = ip + ihl;
     uint16_t plen = (uint16_t)(tot - ihl);
+
+    /* Accept DHCP OFFER/ACK on UDP port 68 before checking destination IP */
+    if (ip[9] == IP_PROTO_UDP && plen >= 8u && rd_be16(pay + 2u) == PORT_DHCP_C) {
+        uint16_t ulen = rd_be16(pay + 4u);
+        if (ulen >= 8u && ulen <= plen)
+            handle_dhcp(src_ip, pay + 8u, (uint16_t)(ulen - 8u));
+        return;
+    }
+
+    if (g_pn.ip[0] == 0u ||
+        ip[16] != g_pn.ip[0] || ip[17] != g_pn.ip[1] ||
+        ip[18] != g_pn.ip[2] || ip[19] != g_pn.ip[3])
+        return;
 
     if (ip[9] == IP_PROTO_ICMP && plen >= 8u && pay[0] == 8u) {
         /* ICMP Echo Reply */

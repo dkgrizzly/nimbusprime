@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     bool arp_ok = false, icmp_ok = false, tftp_ok = false, http_ok = false, siob_ok = false;
     uint32_t tcp_srv_seq = 0;
 
-    for (uint64_t cyc = 0; cyc < 5000000ULL; ++cyc) {
+    for (uint64_t cyc = 0; cyc < 8000000ULL; ++cyc) {
         if (ddr_rd_pend) {
             dut->mem_rvalid = 1;
             dut->mem_rdata  = (ddr_rd_addr < g_ddr2.size()) ? g_ddr2[ddr_rd_addr] : 0u;
