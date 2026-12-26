@@ -28,6 +28,10 @@ static void osd_put_cell(uint32_t row, uint32_t col, char ch, uint8_t attr)
 {
     if (row >= 32u || col >= 80u)
         return;
+    /* Uppercase-fold & map parens to brackets so already-flashed G1 font ROM renders cleanly */
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+    if (ch == '(') ch = '[';
+    if (ch == ')') ch = ']';
     NMB_OSD_CELL(row * 80u + col) = ((uint32_t)attr << 8) | (uint8_t)ch;
 }
 
@@ -80,7 +84,11 @@ void kvm_osd_redraw(void)
     osd_puts_at(7u, 20u, g_pn.bios_names[g_pn.bios_slot][0] ? g_pn.bios_names[g_pn.bios_slot] : "v1.32f", hi);
 
     osd_puts_at(8u, 12u, "Speed : ", bg);
-    osd_puts_at(8u, 20u, g_pn.pace_8mhz ? "8.000 MHz (Stock)" : "25.000 MHz (Turbo)", hi);
+#ifdef TARGET_G1
+    osd_puts_at(8u, 20u, g_pn.pace_8mhz ? "8.000 MHz (Stock)" : "16.667 MHz [Turbo]", hi);
+#else
+    osd_puts_at(8u, 20u, g_pn.pace_8mhz ? "8.000 MHz (Stock)" : "25.000 MHz [Turbo]", hi);
+#endif
 
     osd_puts_at(9u, 12u, "RAM   : ", bg);
     osd_puts_at(9u, 20u, g_pn.ram_1536k ? "1536 KB" : "1024 KB", hi);
@@ -112,9 +120,9 @@ void kvm_osd_redraw(void)
     osd_put_cell(15u, 24u, ':', hi);
     osd_puthex16(15u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
 
-    osd_puts_at(17u, 12u, "Keys (~cmd on UART / F12 on USB):", bg);
-    osd_puts_at(18u, 12u, "  ~m OSD   ~1/2/3 BIOS   ~t 8MHz/Turbo   ~d RAMDisk", hi);
-    osd_puts_at(19u, 12u, "  ~f 8087  ~u IBM Util   ~s Save NVRAM   ~r Reset", hi);
+    osd_puts_at(17u, 12u, "Keys [TILDE-cmd on UART / F12 on USB]:", bg);
+    osd_puts_at(18u, 12u, "  M:OSD   1/2/3:BIOS   T:8MHz/Turbo   D:RAMDisk", hi);
+    osd_puts_at(19u, 12u, "  F:8087  U:IBM Util   S:Save NVRAM   R:Reset", hi);
 }
 
 static uint8_t ascii_to_xt(uint8_t c)
