@@ -478,20 +478,15 @@ void usb_host_poll(void)
 
     uint8_t rep[8];
     ulpi_rd_rx(rep, 8u);
-    /* F12 toggles Hardware OSD */
     for (int i = 2; i < 8; ++i) {
-        if (rep[i] == 0x45u) {
-            g_pn.osd_visible ^= 1u;
-            nmb_apply_ctrl();
-            kvm_osd_redraw();
-            return;
-        }
         if (rep[i] != 0u) {
             int seen = 0;
             for (int j = 0; j < 6; ++j) if (g_prev_keys[j] == rep[i]) seen = 1;
             if (!seen) {
-                uint8_t xt = hid_usage_to_xt(rep[i]);
-                if (xt) NMB_KBD_PUSH = xt;
+                if (!kvm_osd_handle_hid_key(rep[i], 1u)) {
+                    uint8_t xt = hid_usage_to_xt(rep[i]);
+                    if (xt) NMB_KBD_PUSH = xt;
+                }
             }
         }
     }
@@ -500,8 +495,10 @@ void usb_host_poll(void)
             int still = 0;
             for (int i = 2; i < 8; ++i) if (rep[i] == g_prev_keys[j]) still = 1;
             if (!still) {
-                uint8_t xt = hid_usage_to_xt(g_prev_keys[j]);
-                if (xt) NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
+                if (!kvm_osd_handle_hid_key(g_prev_keys[j], 0u)) {
+                    uint8_t xt = hid_usage_to_xt(g_prev_keys[j]);
+                    if (xt) NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
+                }
             }
         }
         g_prev_keys[j] = rep[2 + j];

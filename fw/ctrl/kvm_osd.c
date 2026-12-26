@@ -120,7 +120,7 @@ void kvm_osd_redraw(void)
     osd_put_cell(15u, 24u, ':', hi);
     osd_puthex16(15u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
 
-    osd_puts_at(17u, 12u, "Keys [TILDE-cmd on UART / F12 on USB]:", bg);
+    osd_puts_at(17u, 12u, "OSD Keys [F12/ESC Close - TILDE on UART]:", bg);
     osd_puts_at(18u, 12u, "  M:OSD   1/2/3:BIOS   T:8MHz/Turbo   D:RAMDisk", hi);
     osd_puts_at(19u, 12u, "  F:8087  U:IBM Util   S:Save NVRAM   R:Reset", hi);
 }
@@ -235,6 +235,41 @@ static void kvm_release_all(void)
     NMB_MOUSE_INJ = 0u;
 }
 
+static void kvm_osd_exec_cmd(uint8_t c);
+
+uint8_t kvm_osd_handle_hid_key(uint8_t usage, uint8_t down)
+{
+    if (usage == 0x45u) { /* F12 always toggles OSD */
+        if (down)
+            kvm_osd_exec_cmd('m');
+        return 1u;
+    }
+    if (!g_pn.osd_visible)
+        return 0u;
+    if (down) {
+        switch (usage) {
+            case 0x29u: /* Escape */
+            case 0x10u: kvm_osd_exec_cmd('m'); break; /* M */
+            case 0x1Eu:
+            case 0x59u: kvm_osd_exec_cmd('1'); break; /* 1 / KP1 */
+            case 0x1Fu:
+            case 0x5Au: kvm_osd_exec_cmd('2'); break; /* 2 / KP2 */
+            case 0x20u:
+            case 0x5Bu: kvm_osd_exec_cmd('3'); break; /* 3 / KP3 */
+            case 0x17u: kvm_osd_exec_cmd('t'); break; /* T */
+            case 0x07u: kvm_osd_exec_cmd('d'); break; /* D */
+            case 0x09u: kvm_osd_exec_cmd('f'); break; /* F */
+            case 0x18u: kvm_osd_exec_cmd('u'); break; /* U */
+            case 0x16u: kvm_osd_exec_cmd('s'); break; /* S */
+            case 0x15u: kvm_osd_exec_cmd('r'); break; /* R */
+            case 0x38u: kvm_osd_exec_cmd('?'); break; /* / or ? */
+            default:    break;
+        }
+    }
+    /* Consume all keys while OSD is open so menu presses never leak to Nimbus */
+    return 1u;
+}
+
 static void kvm_dispatch_packet(const uint8_t pkt[7])
 {
     uint8_t type = pkt[1];
@@ -284,14 +319,8 @@ static void kvm_dispatch_packet(const uint8_t pkt[7])
     if (type == UART_KVM_PKT_KEY) {
         uint8_t usage = d0;
         uint8_t down  = (uint8_t)(d1 & 1u);
-        if (usage == 0x45u) {
-            if (down) {
-                g_pn.osd_visible ^= 1u;
-                nmb_apply_ctrl();
-                kvm_osd_redraw();
-            }
+        if (kvm_osd_handle_hid_key(usage, down))
             return;
-        }
         uint8_t xt = hid_usage_to_xt(usage);
         if (!xt)
             return;
@@ -315,25 +344,12 @@ static void kvm_dispatch_packet(const uint8_t pkt[7])
     }
 }
 
-static void kvm_handle_ascii(uint8_t c)
+static void kvm_osd_exec_cmd(uint8_t c)
 {
-    if (!g_uart_esc) {
-        if (c == '~') {
-            g_uart_esc = 1u;
-            return;
-        }
-        /* Direct KVM keyboard injection to Nimbus SIO Ch A */
-        uint8_t xt = ascii_to_xt(c);
-        if (xt) {
-            NMB_KBD_PUSH = xt;
-            NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
-        }
-        return;
-    }
-
-    g_uart_esc = 0u;
     if (c == 'm') {
         g_pn.osd_visible ^= 1u;
+        if (g_pn.osd_visible)
+            kvm_release_all();
         nmb_apply_ctrl();
         kvm_osd_redraw();
         uart_puts(g_pn.osd_visible ? "[OSD] ON\n" : "[OSD] OFF\n");
@@ -380,6 +396,26 @@ static void kvm_handle_ascii(uint8_t c)
         uart_putc((char)('0' + g_pn.bios_slot));
         uart_puts("\n");
     }
+}
+
+static void kvm_handle_ascii(uint8_t c)
+{
+    if (!g_uart_esc) {
+        if (c == '~') {
+            g_uart_esc = 1u;
+            return;
+        }
+        /* Direct KVM keyboard injection to Nimbus SIO Ch A */
+        uint8_t xt = ascii_to_xt(c);
+        if (xt) {
+            NMB_KBD_PUSH = xt;
+            NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
+        }
+        return;
+    }
+
+    g_uart_esc = 0u;
+    kvm_osd_exec_cmd(c);
 }
 
 void kvm_osd_poll(void)
