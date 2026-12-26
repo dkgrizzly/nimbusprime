@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+
 # RM Nimbus IBM Mode Utility Board (PN 20162) — Clean-Room Specification
 
 This document describes the clean-room hardware model implemented in [`rtl/nimbus/nimbus_ibm_util.v`](../rtl/nimbus/nimbus_ibm_util.v) to support RM Nimbus PC-186 IBM Mode (`SETPC` / `SETPC3`) and real-time clock (`CLOCK.SYS`) software.

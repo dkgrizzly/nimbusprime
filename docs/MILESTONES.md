@@ -21,6 +21,7 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 | **M10** | G1 Stage-1 `boot_g1` (`728 B`), LPDDR-XIP `ctrl_fw_g1`, `ISP1760` USB Driver & Full G1 Verilator SoC Sim | **Complete (Sim Verified)** |
 | **M11** | G1 Xilinx ISE 14.7 Timing Closure (`0` Errors on `XC3S1600E-5FGG320C`: `108 MHz` VGA, `100/50 MHz` LPDDR, `16.667 MHz` SoC) | **Complete (Timing Closed — 0 Errors)** |
 | **M12** | G1 Unified `1 MB`/`4 MB` SPI Flash Packager (`mk_flash_g1.py`), Bounds Tests, Full Documentation & Regression | **Complete (Verified)** |
+| **Post-M12** | Hardware Bring-Up, KVM/OSD Polish, DHCP, HTTP `xterm.js` Console & SIO/8 MHz Pacing Fixes | **Complete (Hardware Verified on G1)** |
 
 ---
 
@@ -76,4 +77,14 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
   - `nimbus_osd_font.v` + `nimbus_vga.v`: 1-cycle synchronous `1024×8` Block ROM font (`1` `RAMB16`, lowercase pre-folded) + 6-stage `108.000 MHz` scanout pipeline (`0` LUT levels into BRAM `ADDRB`).
   - G1 `DCM_SP` `CLKDV_DIV=3.0` (`16.667 MHz` single-domain SoC, exact `12/25` `8.000 MHz` and `3/25` `2.000 MHz` Bresenham steps in `nimbus_core.v`/`nimbus_machine.v`), UART `baud_div=144`, I2C `div=41`.
   - **G1 Option A Measured Results (`XC3S1600E-5FGG320C`):** `NGDBUILD 0 errors / 0 warnings`, **`Timing errors: 0, Score: 0`** (`TS_idt_clk1 +0.027 ns`, `clk_100 +1.029 ns`, `clk_50 +6.502 ns`, `clk_25/16.67M +1.778 ns`, `clk_24 +12.044 ns`, `eth_rxc +31.847 ns`, `eth_txc +28.208 ns`, hold `0` err), `8,737` FFs (`29%`), `22,193` LUT4s (`75%`), `13,402` occupied slices (`90%`, `0%` unrelated), `36/36` `RAMB16` (`100%`), `175/250` IOBs (`70%`), `5` `ODDR2`, `8/24` `BUFGMUX`, `2/8` `DCM`, `1/36` `MULT18X18SIO`, `.bin` **`724,420 B`** (`62,012 B` spare below `0x0C0000`).
-- **M12:** Added `tools/mk_flash_g1.py` (`--flash-mb 1` / `4`), `tools/test_m12_pack_g1.py`, `pack-flash-g1` / `test-m12-pack-g1` targets, full G1/G2 documentation, and final regression.
+- **M12 (`1946158`):** Added `tools/mk_flash_g1.py` (`--flash-mb 1` / `4`), `tools/test_m12_pack_g1.py`, `pack-flash-g1` / `test-m12-pack-g1` targets, full G1/G2 documentation, and final regression.
+
+### Post-M12 — Hardware Bring-Up, Remote Console & Bug Fixes
+- **`e408dec`:** Added PanoMac `0xA5` 7-byte binary UART KVM protocol (keyboard + absolute/relative mouse + control) to `fw/ctrl/kvm_osd.c`.
+- **`ae85060`:** Fixed OSD lowercase folding, missing punctuation glyphs in `rtl/video/nimbus_osd_font.v`, and the G1 Turbo speed label (`16.667 MHz [Turbo]`).
+- **`102024d`:** Routed USB HID and binary UART KVM keys directly to OSD menu commands when OSD is active (`F12` toggle; menu keys consumed so they never leak to the Nimbus).
+- **`ffad141`:** Added MDIO PHY link detection (`88E1119R` GMII/MII auto-sync on G2, `KSZ8721BL` MII on G1), non-blocking DHCP client (`panonimbus`, 20 s APIPA `169.254.x.x` fallback, RFC 5737 `192.0.2.186` in simulation), and dynamic OSD IP display.
+- **`e62f96b`:** Added built-in HTTP `xterm.js` web serial console (`GET /`, `/index.html`, `/uart?since=`, `POST /uart`, offline plain-text fallback), 4-slot TCP HTTP server, console TX/RX rings (`4 KB` LPDDR `0x801F_E000` on G1, `2 KB` `.bss` on G2), expanded ASCII-to-XT injection, and TFTP mount polish.
+- **`3f37790`:** Fixed Z80-SIO ChB Channel Reset (`0x18`) wiping `WR2` vector / `WR1[2]` SAV (eliminating `INT 00h` divide overflow on keystrokes) and fixed 8 MHz pacing lockup (6-bit Bresenham sums, ungated `cpu_io_rd_ungated`, and guarded `rd_hold_release` reset in `nimbus_vga.v`). Added ChB reset vector preservation regression to `sim/tb/tb_nimbus_m1_unit.v`.
+- **Latest G1 ISE 14.7 Build (`3f37790`, `XC3S1600E-5FGG320C`):** `Timing errors: 0, Score: 0 (Setup/Max: 0, Hold: 0)`, min period `56.310 ns` (`17.759 MHz`), `8,736` FFs (`29%`), `22,171` LUT4s (`75%`), `13,170` occupied slices (`89%`, `0%` unrelated), `36/36` `RAMB16` (`100%`), `1/36` `MULT18X18SIO`, `.bin` **`723,920 B`** (`ctrl_fw_g1.elf`: `.text=41,842 B`, `.data=8 B`, `.bss=4,264 B` → `4,272 / 4,608 B` SRAM limit).
+- **Note:** G2 bitstreams (`bit-g2b` / `bit-g2c`) have not yet been rebuilt since `ae85060` / `3f37790`.
