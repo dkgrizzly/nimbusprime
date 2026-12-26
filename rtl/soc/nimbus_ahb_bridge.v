@@ -35,9 +35,29 @@ module nimbus_ahb_bridge (
     output reg         cpu_hold_rst,
     output reg         pace_8mhz_en,
     output reg         ram_1536k_en,
+    output reg         fpu_en,
+    output reg         util_en,
     output reg         osd_en,
     output reg  [1:0]  fdc_drv_present,
     output reg  [1:0]  fdc_drv_wp,
+
+    // 8087 FPU Coprocessor Handshake, L1 Invalidate & Utility Board RTC (clk_25 domain)
+    input  wire        fpu_host_req,
+    input  wire [7:0]  fpu_host_op,
+    input  wire [7:0]  fpu_host_modrm,
+    input  wire [19:0] fpu_host_ea,
+    input  wire        fpu_host_has_mem,
+    input  wire [7:0]  fpu_host_mcu80,
+    input  wire [15:0] fpu_host_cs,
+    input  wire [15:0] fpu_host_ip,
+    output reg         fpu_host_done,
+    output reg         host_inv_en,
+    output reg  [11:0] host_inv_idx,
+    output reg         host_rtc_wr,
+    output reg         host_rtc_sel,
+    output reg  [31:0] host_rtc_wdata,
+    input  wire [31:0] host_rtc_time_r,
+    input  wire [31:0] host_rtc_date_r,
 
     // BIOS ROM BRAM Port (clk_25 domain)
     output reg         host_rom_en,
@@ -117,32 +137,36 @@ module nimbus_ahb_bridge (
 );
 
     assign hresp = 1'b0;
-    assign nimbus_irq = fdc_host_req || sasi_host_cdb_req || sasi_host_data_req || !chb_tx_empty;
+    assign nimbus_irq = fpu_host_req || fdc_host_req || sasi_host_cdb_req || sasi_host_data_req || !chb_tx_empty;
 
     // -------------------------------------------------------------------------
     // clk_50 <-> clk_25 Operation Command Channel
     // -------------------------------------------------------------------------
-    localparam [3:0]
-        OP_NONE      = 4'd0,
-        OP_ROM_WR    = 4'd1,
-        OP_ROM_RD    = 4'd2,
-        OP_NV_WR     = 4'd3,
-        OP_NV_RD     = 4'd4,
-        OP_NV_CLR    = 4'd5,
-        OP_KBD_PUSH  = 4'd6,
-        OP_MOUSE_WR  = 4'd7,
-        OP_JS_WR     = 4'd8,
-        OP_CHB_PUSH  = 4'd9,
-        OP_CHB_POP   = 4'd10,
-        OP_FDC_DONE  = 4'd11,
-        OP_FDC_BWR   = 4'd12,
-        OP_FDC_BRD   = 4'd13,
-        OP_SASI_RESP = 4'd14,
-        OP_SASI_BWR  = 4'd15;
+    localparam [4:0]
+        OP_NONE      = 5'd0,
+        OP_ROM_WR    = 5'd1,
+        OP_ROM_RD    = 5'd2,
+        OP_NV_WR     = 5'd3,
+        OP_NV_RD     = 5'd4,
+        OP_NV_CLR    = 5'd5,
+        OP_KBD_PUSH  = 5'd6,
+        OP_MOUSE_WR  = 5'd7,
+        OP_JS_WR     = 5'd8,
+        OP_CHB_PUSH  = 5'd9,
+        OP_CHB_POP   = 5'd10,
+        OP_FDC_DONE  = 5'd11,
+        OP_FDC_BWR   = 5'd12,
+        OP_FDC_BRD   = 5'd13,
+        OP_SASI_RESP = 5'd14,
+        OP_SASI_BWR  = 5'd15,
+        OP_FPU_DONE  = 5'd16,
+        OP_MMU_INV   = 5'd17,
+        OP_RTC_WR    = 5'd18,
+        OP_RTC_RD    = 5'd19;
 
     // Additional SASI buffer read uses op_sasi_brd flag
     reg        op_req_tog;
-    reg [3:0]  op_code;
+    reg [4:0]  op_code;
     reg        op_sasi_brd;
     reg [15:0] op_addr;
     reg [31:0] op_wdata;
@@ -194,6 +218,12 @@ module nimbus_ahb_bridge (
             sasi_buf_wr           <= 1'b0;
             sasi_buf_addr         <= 9'd0;
             sasi_buf_wdata        <= 8'd0;
+            fpu_host_done         <= 1'b0;
+            host_inv_en           <= 1'b0;
+            host_inv_idx          <= 12'd0;
+            host_rtc_wr           <= 1'b0;
+            host_rtc_sel          <= 1'b0;
+            host_rtc_wdata        <= 32'd0;
         end else begin
             // Default all 1-cycle strobes LOW
             host_rom_en       <= 1'b0;
@@ -209,6 +239,9 @@ module nimbus_ahb_bridge (
             fdc_buf_wr        <= 1'b0;
             sasi_host_resp_wr <= 1'b0;
             sasi_buf_wr       <= 1'b0;
+            fpu_host_done     <= 1'b0;
+            host_inv_en       <= 1'b0;
+            host_rtc_wr       <= 1'b0;
 
             case (op25_st)
                 2'd0: begin
@@ -229,7 +262,7 @@ module nimbus_ahb_bridge (
                                     host_rom_en   <= 1'b1;
                                     host_rom_wr   <= 1'b0;
                                     host_rom_addr <= op_addr[13:0];
-                                    op25_st       <= 2'd1;
+                                    op25_st       <= 2'd2;
                                 end
                                 OP_NV_WR: begin
                                     host_nv_wr    <= 1'b1;
@@ -302,6 +335,25 @@ module nimbus_ahb_bridge (
                                     sasi_buf_wdata <= op_wdata[7:0];
                                     op_ack_tog     <= op_req_tog;
                                 end
+                                OP_FPU_DONE: begin
+                                    fpu_host_done <= 1'b1;
+                                    op_ack_tog    <= op_req_tog;
+                                end
+                                OP_MMU_INV: begin
+                                    host_inv_en  <= 1'b1;
+                                    host_inv_idx <= op_wdata[11:0];
+                                    op_ack_tog   <= op_req_tog;
+                                end
+                                OP_RTC_WR: begin
+                                    host_rtc_wr    <= 1'b1;
+                                    host_rtc_sel   <= op_addr[0];
+                                    host_rtc_wdata <= op_wdata;
+                                    op_ack_tog     <= op_req_tog;
+                                end
+                                OP_RTC_RD: begin
+                                    op_rdata   <= op_addr[0] ? host_rtc_date_r : host_rtc_time_r;
+                                    op_ack_tog <= op_req_tog;
+                                end
                                 default: begin
                                     op_ack_tog <= op_req_tog;
                                 end
@@ -321,6 +373,10 @@ module nimbus_ahb_bridge (
                         op_rdata <= {24'd0, fdc_buf_rdata};
                     op_ack_tog <= op_req_tog;
                     op25_st    <= 2'd0;
+                end
+                2'd2: begin
+                    // Wait 1 extra clk_25 cycle for registered host_rom_en -> bios_rom BRAM read
+                    op25_st <= 2'd1;
                 end
                 default: op25_st <= 2'd0;
             endcase
@@ -371,6 +427,8 @@ module nimbus_ahb_bridge (
             cpu_hold_rst    <= 1'b1; // Hold 80186 in reset until Hazard3 loads BIOS
             pace_8mhz_en    <= 1'b0; // Default Turbo (user can toggle 8 MHz in OSD)
             ram_1536k_en    <= 1'b0; // Default 1024 KB (960 KB main + 64 KB VRAM)
+            fpu_en          <= 1'b1; // Default Intel 8087 FPU enabled
+            util_en         <= 1'b1; // Default IBM Mode Utility Board (PN 20162) enabled
             osd_en          <= 1'b0;
             fdc_drv_present <= 2'b00;
             fdc_drv_wp      <= 2'b00;
@@ -436,6 +494,61 @@ module nimbus_ahb_bridge (
                             op_wdata    <= {16'd0, hwdata[15:0]};
                             op_req_tog  <= ~op_req_tog;
                             ahb_st      <= AHB_WAIT;
+                        end else if (d_addr[11:5] == 7'b0000_100) begin
+                            // 0x80..0x9C: 8087 FPU Bridge, L1 Invalidate & Utility Board RTC
+                            if (d_write) begin
+                                case (d_addr[4:2])
+                                    3'h3: begin // 0x8C: FPU_ACK
+                                        op_code     <= OP_FPU_DONE;
+                                        op_sasi_brd <= 1'b0;
+                                        op_wdata    <= hwdata;
+                                        op_req_tog  <= ~op_req_tog;
+                                        ahb_st      <= AHB_WAIT;
+                                    end
+                                    3'h4: begin // 0x90: MMU_INV
+                                        op_code     <= OP_MMU_INV;
+                                        op_sasi_brd <= 1'b0;
+                                        op_wdata    <= hwdata;
+                                        op_req_tog  <= ~op_req_tog;
+                                        ahb_st      <= AHB_WAIT;
+                                    end
+                                    3'h5, 3'h6: begin // 0x94: RTC_TIME, 0x98: RTC_DATE
+                                        op_code     <= OP_RTC_WR;
+                                        op_sasi_brd <= 1'b0;
+                                        op_addr     <= {15'd0, d_addr[3]};
+                                        op_wdata    <= hwdata;
+                                        op_req_tog  <= ~op_req_tog;
+                                        ahb_st      <= AHB_WAIT;
+                                    end
+                                    default: ahb_st <= AHB_IDLE;
+                                endcase
+                            end else begin
+                                case (d_addr[4:2])
+                                    3'h0: begin // 0x80: FPU_CMD
+                                        hrdata <= {4'd0, fpu_host_mcu80, fpu_host_has_mem, 3'd0, fpu_host_modrm, fpu_host_op};
+                                        ahb_st <= AHB_IDLE;
+                                    end
+                                    3'h1: begin // 0x84: FPU_EA
+                                        hrdata <= {12'd0, fpu_host_ea};
+                                        ahb_st <= AHB_IDLE;
+                                    end
+                                    3'h2: begin // 0x88: FPU_CSIP
+                                        hrdata <= {fpu_host_cs, fpu_host_ip};
+                                        ahb_st <= AHB_IDLE;
+                                    end
+                                    3'h5, 3'h6: begin // 0x94: RTC_TIME, 0x98: RTC_DATE
+                                        op_code     <= OP_RTC_RD;
+                                        op_sasi_brd <= 1'b0;
+                                        op_addr     <= {15'd0, d_addr[3]};
+                                        op_req_tog  <= ~op_req_tog;
+                                        ahb_st      <= AHB_WAIT;
+                                    end
+                                    default: begin
+                                        hrdata <= 32'd0;
+                                        ahb_st <= AHB_IDLE;
+                                    end
+                                endcase
+                            end
                         end else begin
                             // Control / Status / Doorbell Registers (0x00..0x3C)
                             if (d_write) begin
@@ -448,6 +561,8 @@ module nimbus_ahb_bridge (
                                         fdc_drv_present <= hwdata[5:4];
                                         fdc_drv_wp      <= hwdata[7:6];
                                         vid_sel_dyn     <= hwdata[8];
+                                        fpu_en          <= hwdata[9];
+                                        util_en         <= hwdata[10];
                                         ahb_st          <= AHB_IDLE;
                                     end
                                     4'h3: begin // FDC_ACK
@@ -503,12 +618,12 @@ module nimbus_ahb_bridge (
                             end else begin
                                 case (d_addr[5:2])
                                     4'h0: begin
-                                        hrdata <= {23'd0, vid_sel_dyn, fdc_drv_wp, fdc_drv_present,
+                                        hrdata <= {21'd0, util_en, fpu_en, vid_sel_dyn, fdc_drv_wp, fdc_drv_present,
                                                    osd_en, ram_1536k_en, pace_8mhz_en, cpu_hold_rst};
                                         ahb_st <= AHB_IDLE;
                                     end
                                     4'h1: begin
-                                        hrdata <= {20'd0, vid_frame_tick, dbg_halt, chb_tx_empty,
+                                        hrdata <= {19'd0, fpu_host_req, vid_frame_tick, dbg_halt, chb_tx_empty,
                                                    chb_rx_full, host_kbd_full, nvram_dirty,
                                                    sasi_host_data_req, sasi_host_cdb_req,
                                                    fdc_host_req_side, fdc_host_req_drv,

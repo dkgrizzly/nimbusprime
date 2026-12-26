@@ -73,8 +73,10 @@ module Next186_CPU(
 	 input CE,
 	 input INTR,
 	 input NMI,
+	 input SYNC_NMI,
 	 input RST,
 	 input ESC_TRAP,
+	 input FPU_EN,
 	 output reg MREQ,
 	 output wire IORQ,
 	 output reg INTA,
@@ -88,7 +90,14 @@ module Next186_CPU(
 	 output reg [2:0]ISIZE,
 	 output reg HALT,
 	 output [15:0]DBG_IP,
-	 output [15:0]DBG_CS
+	 output [15:0]DBG_CS,
+	 output reg FPU_REQ,
+	 output [7:0]FPU_OP,
+	 output [7:0]FPU_MODRM,
+	 output [19:0]FPU_EA,
+	 output FPU_HAS_MEM,
+	 output [15:0]FPU_CS,
+	 output [15:0]FPU_IP
     );
 	
 // connections	
@@ -188,7 +197,7 @@ module Next186_CPU(
 	wire QSGN = (WORD ? DX[15] : AX[15]) & IDIV;
 // interrupts
 	wire SAMPLEINT = ~(WE[2] & RASEL[1:0] == 2'b10) & ~status[2] & ~status[4] & ~status[5]; // not load SS, no prefix
-	wire NMIACK = SNMI & ~FNMI;	// NMI acknowledged
+	wire NMIACK = (SNMI & ~FNMI) | SYNC_NMI;	// NMI acknowledged (edge or 0-slip sync trap)
 	wire INTRACK = FLAGS[9] & (~WE[4] | FIN[9]) & SINTR;			// INTR acknowledged (IF and not CLI in progress)
 	wire IACK = IRQ | (SAMPLEINT & (NMIACK | INTRACK | (~HALT & FLAGS[8]))); // interrupt acknowledged (fixed 04Apr2013)
 	reg CMPS;	// early EQ test for CMPS
@@ -275,6 +284,12 @@ module Next186_CPU(
 	                ((ICODE1 == 6'd7) && ({FETCH[0][0], REG} == 4'b1110) && (&MOD) && (RM == 3'b100));
 	 assign DBG_IP = IP;
 	 assign DBG_CS = CS;
+	 assign FPU_OP = FETCH[0];
+	 assign FPU_MODRM = FETCH[1];
+	 assign FPU_EA = ADDR[19:0];
+	 assign FPU_HAS_MEM = ~&MOD;
+	 assign FPU_CS = CS;
+	 assign FPU_IP = CRTIP;
 	 assign DOUT = PUSH_SP ? ADDR16 : (DOSEL[1] ? DOSEL[0] ? AX : TMP16 : DOSEL[0] ? IPADD : ALUOUT);
 	 assign ADDR = {{NULLSEG ? 16'h0000 : RS} + {5'b00000, ADDR16_SP[15:4]}, ADDR16_SP[3:0]};
 	 assign IADDR = {CS + {5'b00000, IPIN[15:4]}, IPIN[3:0]};
@@ -297,7 +312,7 @@ module Next186_CPU(
 					if(IRQ) FETCH[2] <= IRQL != 3'b010 ? {5'b00000, IRQL} : FETCH[1];
 					else if(NMIACK) begin
 						FETCH[2] <= 8'h02;
-						FNMI <= 1'b1;
+						if(!SYNC_NMI) FNMI <= 1'b1;
 					end else if(INTRACK) FETCH[5][1:0] <= 2'b10;
 					else FETCH[2] <= 8'h01;	// trap
 				end else if(IFETCH) begin		// no interrupt, fetch
@@ -355,7 +370,7 @@ module Next186_CPU(
 	end
 
 	 always @(FETCH[0], FETCH[1], FETCH[2], FETCH[3], FETCH[4], FETCH[5], MOD, REG, RM, CPUStatus, USEBP, NOBP, RASEL, ISIZEI, TLF, EAC, COUT, DIVEND, DIVC, QSGN, CMPS, SCAS,
-				 WBIT, ISIZES, ISELS, WRBIT, ISIZEW, STAGE, NULLSHIFT, ALUCONT, FLAGS, CXZ, RCXZ, NRORCXLE1, TZF, JMPC, LOOPC, ICODE1, DIVQSGN, DIVSGN, DIVRSGN, FIN, IDIV, AX, ESC_TRAP) begin
+				 WBIT, ISIZES, ISELS, WRBIT, ISIZEW, STAGE, NULLSHIFT, ALUCONT, FLAGS, CXZ, RCXZ, NRORCXLE1, TZF, JMPC, LOOPC, ICODE1, DIVQSGN, DIVSGN, DIVRSGN, FIN, IDIV, AX, ESC_TRAP, FPU_EN) begin
 		WORD = FETCH[0][0];
 		BASEL = FETCH[0][1] | &MOD;
 		RASEL = FETCH[0][1] ? REG : RM; // destination
@@ -390,6 +405,7 @@ module Next186_CPU(
 		REPINT = 1'b0;
 		NULLSEG = 1'b0;
 		DIVOP = 1'b0;
+		FPU_REQ = 1'b0;
 		
 		case(ICODE1) // one hot synthesis
 // --------------------------------  mov R/M to/from R/SR  --------------------------------
@@ -1649,7 +1665,9 @@ module Next186_CPU(
 						IRQ = 1'b1;
 						IRQL = 3'b111; // INT 7 when RELREG[15] ET=1
 					end else begin
-						ISIZE = ISIZES; // 80186 ESC NOP (2/3/4 bytes per ModR/M) when ET=0
+						ASEL = 1'b1; // Displacement is in {FETCH[3], FETCH[2]} for exact 20-bit EA
+						ISIZE = ISIZES; // 2/3/4 bytes per ModR/M
+						FPU_REQ = FPU_EN;
 					end
 				end else begin
 					ISIZE = 0;

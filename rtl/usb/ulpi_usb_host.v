@@ -645,15 +645,11 @@ module ulpi_usb_host #(
 
             case (u_state)
                 U_IDLE: begin
-                    ulpi_tx_d <= 8'h00;
-                    doing_sof <= 1'b0;
-                    if (ulpi_bus_idle && sof_pend && u_sof_en) begin
-                        sof_pend  <= 1'b0;
-                        doing_sof <= 1'b1;
-                        ulpi_tx_d <= 8'h45; // USB PID SOF (0x5)
-                        u_state   <= U_TOK_CMD;
-                    end else if (ulpi_bus_idle && (req_sync[1] != cmd_ack_tog) &&
-                                 (cmd_is_phy || cmd_is_chirp || !sof_guard_q)) begin
+                    ulpi_tx_d   <= 8'h00;
+                    doing_sof   <= 1'b0;
+                    chirp_k_cnt <= 12'd0;
+                    chirp_tmo   <= CHIRP_WAIT_K_TMO;
+                    if (req_sync[1] != cmd_ack_tog) begin
                         u_err_state <= 6'd0;
                         u_err_cause <= 1'b0;
                         u_rx_ok     <= 1'b0;
@@ -661,14 +657,21 @@ module ulpi_usb_host #(
                         u_rx_crc_e  <= 1'b0;
                         u_rx_bytes  <= 10'd0;
                         u_rx_pid    <= 4'd0;
+                        if (cmd_is_chirp)
+                            u_hs_chirp_ok <= 1'b0;
+                    end
+                    if (ulpi_bus_idle && sof_pend && u_sof_en) begin
+                        sof_pend  <= 1'b0;
+                        doing_sof <= 1'b1;
+                        ulpi_tx_d <= 8'h45; // USB PID SOF (0x5)
+                        u_state   <= U_TOK_CMD;
+                    end else if (ulpi_bus_idle && (req_sync[1] != cmd_ack_tog) &&
+                                 (cmd_is_phy || cmd_is_chirp || !sof_guard_q)) begin
                         if (cmd_is_phy) begin
                             ulpi_tx_d <= {cmd_phy_rd ? 2'b11 : 2'b10, cmd_phy_addr};
                             u_state   <= U_PHY_CMD;
                         end else if (cmd_is_chirp) begin
-                            u_hs_chirp_ok <= 1'b0;
-                            chirp_k_cnt   <= 12'd0;
-                            chirp_tmo     <= CHIRP_WAIT_K_TMO;
-                            u_state       <= U_CHIRP_WAIT_K;
+                            u_state   <= U_CHIRP_WAIT_K;
                         end else if (u_hs_active && cmd_use_split) begin
                             ulpi_tx_d <= 8'h48; // USB PID SPLIT (0x8)
                             u_state   <= U_SPL_CMD;

@@ -31,6 +31,10 @@ module nimbus_mmu_mem (
     input  wire [31:0] host_rom_wdata,
     output reg  [31:0] host_rom_rdata,
 
+    // Hazard3 Host L1 Cache Invalidation (for 8087 FPU DDR2 write coherence)
+    input  wire        host_inv_en,
+    input  wire [11:0] host_inv_idx,
+
     // External 32-bit RAM / DDR2 Bus (clk domain, adapted to clk_50 DDR2 arbiter in top SoC)
     output reg         ext_req,
     output reg         ext_we,
@@ -131,10 +135,11 @@ module nimbus_mmu_mem (
     wire       clearing = !clr_idx[12];
 
     wire [11:0] c_idx = clearing ? clr_idx[11:0] :
+                        host_inv_en ? host_inv_idx :
                         (st == ST_IDLE) ? phys_dword[11:0] : lat_phys[11:0];
 
-    wire cache_we_tag  = clearing || (st == ST_EXT_WAIT && ext_done && !lat_wr);
-    wire [7:0] new_tag = clearing ? 8'h00 : {1'b1, lat_phys[18:12]};
+    wire cache_we_tag  = clearing || host_inv_en || (st == ST_EXT_WAIT && ext_done && !lat_wr);
+    wire [7:0] new_tag = (clearing || host_inv_en) ? 8'h00 : {1'b1, lat_phys[18:12]};
 
     wire cache_we_data = (st == ST_EXT_WAIT && ext_done && !lat_wr) ||
                          (st == ST_TAG_CHK && lat_wr && (cache_tag_q == {1'b1, lat_phys[18:12]}));

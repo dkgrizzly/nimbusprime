@@ -59,6 +59,11 @@ int main(int argc, char** argv) {
     dut->ext_via_int3     = 0;
     dut->ext_drq0         = 0;
     dut->ext_drq1         = 0;
+    dut->fpu_en           = 0;
+    dut->ext_sync_nmi     = 0;
+    dut->fpu_host_done    = 0;
+    dut->host_inv_en      = 0;
+    dut->host_inv_idx     = 0;
 
     auto tick = [&]() {
         dut->clk = 0;

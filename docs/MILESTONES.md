@@ -15,6 +15,7 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 | **M4** | Full `Hazard3` Control Plane (`128 MB` DDR2 Calib, `CH7301C`/`WM8750` I2C, SPI `PNRM`/`PNCF`, DDC2 UART KVM + OSD, `USB3300`/`USB2514` HID + FAT32 MSC) | **Complete (Sim Verified)** |
 | **M5** | Ethernet Networking (`88E1119R` GMII/MII): TFTP/HTTP Disk & BIOS Loader + `Z80-SIO` Ch B Serial-over-TCP / RM-Net Bridge | **Complete (Sim Verified)** |
 | **M6** | Xilinx ISE 14.7 Timing Closure (`0` Errors on `BOARD=g2b` & `BOARD=g2c`), `pano_ldr` MultiBoot Flash Packaging & Hardware Bring-Up | **Complete (Timing Closed — 0 Errors)** |
+| **M7** | `128 KB` Hazard3 TCM (`PORTB_SHARED_RW=1`), `64 MB` DDR2 SASI RAMDisk, Intel 8087 FPU (`ESC` -> 80-bit IEEE-754) & Clean-Room IBM Mode Utility Board (PN 20162) | **Complete (Sim Verified & Timing Closed — 0 Errors)** |
 
 ---
 
@@ -49,3 +50,14 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 ### M6 — Xilinx ISE 14.7 Timing Closure, MultiBoot Flash Packaging & Bring-Up
 - Close timing (`0` errors) in Xilinx ISE 14.7 on `BOARD=g2b` (`XC6SLX150-2`) and `BOARD=g2c` (`XC6SLX100-3`) across `125 MHz` GMII, `108 MHz` DVI-I/VGA, `100 MHz` DDR2, `50 MHz` SoC, and `25 MHz` Next186 domains.
 - Build `tools/mk_flash_g2.py` to generate `pano_ldr`-safe MultiBoot flash images (protecting locked factory MAC `0x8C0000`/`0x6B0000` and `pano_ldr` settings `0xFC0000`/`0x7F0000`) and finalize hardware bring-up documentation.
+
+### M7 — 128 KB TCM, 64 MB SASI RAMDisk, Intel 8087 FPU & IBM Mode Utility Board (PN 20162)
+- **128 KB Hazard3 TCM (`PORTB_SHARED_RW=1`):** Expanded `boot_sram.v` to `128 KB` (`BOOT_ADDR_BITS=15`, `ctrl.ld`) with a single shared Port B RAM (`142/268` `RAMB16BWER` = 52%, down from `206` duplicated) and unconditional Port B reads so `db_req` is off the `ENB` critical path (`ctrl_64k.ld` retained as fallback).
+- **64 MB DDR2 SASI RAMDisk:** Multi-LUN SASI server (`fw/ctrl/blk_srv.c`) over `0x8200_0000–0x85FF_FFFF` (`2×32 MB` LUN 0/1 FAT16 default for MS-DOS 3.10C or `1×64 MB` LUN 0 toggled via `~d`, LUN ≥ 2 returns `CHECK CONDITION 0x02`).
+- **Intel 8087 FPU:** Hardware `ESC` (`0xD8–0xDF`) intercept in `Next186_CPU` -> pure RV32IC 80-bit IEEE-754 engine in `fw/ctrl/fpu8087.c` (no libgcc soft-float), `$0080` banking translation, and 1-cycle `nimbus_mmu_mem` L1 cache invalidation (`NMB_MMU_INV`). Toggleable via `~f`.
+- **Clean-Room IBM Mode Utility Board (PN 20162):** `rtl/nimbus/nimbus_ibm_util.v` (`$0030–$003F`), 0-slip synchronous NMI trapping on `$0021`, `$0040–$0043`, `$0060–$0063`, `$0378–$037F`, `$03B4–$03BA`, `$03D4–$03DA`, `$03F8–$03FF` with 2-slot capture and even 16-bit word-OUT splitting, plus Philips `PCF8573` I2C slave RTC (`0xD0`/`0xD1`). Documented in [docs/IBM_UTILITY_BOARD.md](IBM_UTILITY_BOARD.md) and toggleable via `~u`.
+- **ULPI Turnaround Timing Fix:** Decoupled `chirp_tmo`, `chirp_k_cnt`, `u_err_*`, `u_rx_*`, and `u_hs_chirp_ok` clears from combinational `ulpi_dir` inside `U_IDLE` in `rtl/usb/ulpi_usb_host.v`, closing `USB_ULPI_IN` cleanly on both boards.
+- **Verification & Timing:**
+  - Verilator/Icarus: `make test-m7-unit test-m7-soc` plus full regression (`test-m0`, `test-m1-unit`, `test-m2-vga-unit`, `test-m3-unit`, `test-m4-g2-elab`, `test-m4-soc`, `test-m5-eth`, `test-m6-pack`).
+  - **G2 Rev B (`XC6SLX150-2FGG484`):** `Timing errors: 0, Score: 0` (`clk_50 +0.397 ns`, `clk_25 +0.270 ns`, `clk_108 +0.323 ns`, `clk_100 +0.678 ns`, `clk_125 +0.918 ns`, `eth_rxc +1.039 ns`, `USB_ULPI_IN +0.629 ns`, `23,179` LUTs, `10,080` FFs, `142` `RAMB16BWER`, `1` `DSP48A1`, `12/16` `BUFG`, `.bin` `3,579,422 B`).
+  - **G2 Rev C (`XC6SLX100-3FGG484`):** `Timing errors: 0, Score: 0` (`clk_50 +0.165 ns`, `clk_25 +3.490 ns`, `clk_108 +0.174 ns`, `clk_100 +0.513 ns`, `clk_125 +0.426 ns`, `eth_rxc +1.458 ns`, `USB_ULPI_IN +0.014 ns`, `23,122` LUTs, `9,922` FFs, `142` `RAMB16BWER`, `1` `DSP48A1`, `12/16` `BUFG`, `.bin` `2,893,156 B`).

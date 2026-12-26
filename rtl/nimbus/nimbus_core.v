@@ -12,6 +12,7 @@ module nimbus_core (
     input  wire        cpu_hold_rst,    // Hazard3 holds 80186 in reset while loading BIOS
     input  wire        pace_8mhz_en,    // 1 = exact 8.000 MHz Bresenham CE, 0 = 25 MHz Turbo
     input  wire        ram_1536k_en,
+    input  wire        fpu_en,          // 1 = Intercept ESC (0xD8-0xDF) to Hazard3 8087 engine
 
     // Hazard3 BIOS ROM BRAM Loader
     input  wire        host_rom_en,
@@ -66,6 +67,20 @@ module nimbus_core (
     input  wire        ext_via_int3,
     input  wire        ext_drq0,
     input  wire        ext_drq1,
+    input  wire        ext_sync_nmi,
+
+    // Hazard3 8087 FPU Coprocessor Handshake & L1 Cache Invalidation
+    output reg         fpu_host_req,
+    output reg  [7:0]  fpu_host_op,
+    output reg  [7:0]  fpu_host_modrm,
+    output reg  [19:0] fpu_host_ea,
+    output reg         fpu_host_has_mem,
+    output reg  [7:0]  fpu_host_mcu80,
+    output reg  [15:0] fpu_host_cs,
+    output reg  [15:0] fpu_host_ip,
+    input  wire        fpu_host_done,
+    input  wire        host_inv_en,
+    input  wire [11:0] host_inv_idx,
 
     // Debug / Telemetry Outputs
     output wire [15:0] dbg_cs,
@@ -149,34 +164,47 @@ module nimbus_core (
     wire [31:0] biu_ram_din, biu_ram_dout;
     wire [18:0] biu_ram_addr;
     wire [3:0]  biu_ram_wmask;
+    wire        cpu_fpu_req, cpu_fpu_has_mem;
+    wire [7:0]  cpu_fpu_op, cpu_fpu_modrm;
+    wire [19:0] cpu_fpu_ea;
+    wire [15:0] cpu_fpu_cs, cpu_fpu_ip;
 
     assign cpu_ce   = biu_ce && biu_ce186;
     assign dbg_halt = cpu_halt;
 
     Next186_CPU u_cpu (
-        .ADDR     (cpu_addr),
-        .DIN      (cpu_din),
-        .DOUT     (cpu_dout),
-        .CLK      (clk),
-        .CE       (cpu_ce),
-        .INTR     (pcb_intr),
-        .NMI      (1'b0),
-        .RST      (cpu_in_reset),
-        .ESC_TRAP (pcb_esc_trap),
-        .MREQ     (cpu_mreq),
-        .IORQ     (cpu_iorq),
-        .INTA     (cpu_inta),
-        .WR       (cpu_wr),
-        .WORD     (cpu_word),
-        .LOCK     (cpu_lock_unused),
-        .IADDR    (cpu_iaddr),
-        .INSTR    (cpu_instr),
-        .IFETCH   (cpu_ifetch),
-        .FLUSH    (cpu_flush),
-        .ISIZE    (cpu_isize),
-        .HALT     (cpu_halt),
-        .DBG_IP   (dbg_ip),
-        .DBG_CS   (dbg_cs)
+        .ADDR        (cpu_addr),
+        .DIN         (cpu_din),
+        .DOUT        (cpu_dout),
+        .CLK         (clk),
+        .CE          (cpu_ce),
+        .INTR        (pcb_intr),
+        .NMI         (1'b0),
+        .SYNC_NMI    (ext_sync_nmi),
+        .RST         (cpu_in_reset),
+        .ESC_TRAP    (pcb_esc_trap),
+        .FPU_EN      (fpu_en),
+        .MREQ        (cpu_mreq),
+        .IORQ        (cpu_iorq),
+        .INTA        (cpu_inta),
+        .WR          (cpu_wr),
+        .WORD        (cpu_word),
+        .LOCK        (cpu_lock_unused),
+        .IADDR       (cpu_iaddr),
+        .INSTR       (cpu_instr),
+        .IFETCH      (cpu_ifetch),
+        .FLUSH       (cpu_flush),
+        .ISIZE       (cpu_isize),
+        .HALT        (cpu_halt),
+        .DBG_IP      (dbg_ip),
+        .DBG_CS      (dbg_cs),
+        .FPU_REQ     (cpu_fpu_req),
+        .FPU_OP      (cpu_fpu_op),
+        .FPU_MODRM   (cpu_fpu_modrm),
+        .FPU_EA      (cpu_fpu_ea),
+        .FPU_HAS_MEM (cpu_fpu_has_mem),
+        .FPU_CS      (cpu_fpu_cs),
+        .FPU_IP      (cpu_fpu_ip)
     );
 
     BIU186_32bSync_2T_DelayRead u_biu (
@@ -235,7 +263,36 @@ module nimbus_core (
     wire dma_can_start = !dma_busy && !dma_ack && cpu_rst_n && !cpu_in_reset && dma_req && !mmu_stall;
 
     wire pace_stall = pace_8mhz_en && !pace_ce;
-    assign biu_ce = cpu_rst_n && !mmu_stall && !periph_io_wait && !dma_busy && !dma_can_start && !pace_stall;
+    assign biu_ce = cpu_rst_n && !mmu_stall && !periph_io_wait && !dma_busy && !dma_can_start && !pace_stall && !fpu_host_req;
+
+    // Latch 8087 ESC coprocessor requests for Hazard3 execution engine
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fpu_host_req     <= 1'b0;
+            fpu_host_op      <= 8'd0;
+            fpu_host_modrm   <= 8'd0;
+            fpu_host_ea      <= 20'd0;
+            fpu_host_has_mem <= 1'b0;
+            fpu_host_mcu80   <= 8'h07;
+            fpu_host_cs      <= 16'd0;
+            fpu_host_ip      <= 16'd0;
+        end else if (!cpu_rst_n) begin
+            fpu_host_req     <= 1'b0;
+        end else begin
+            if (fpu_host_done) begin
+                fpu_host_req <= 1'b0;
+            end else if (cpu_ce && !cpu_in_reset && cpu_fpu_req) begin
+                fpu_host_req     <= 1'b1;
+                fpu_host_op      <= cpu_fpu_op;
+                fpu_host_modrm   <= cpu_fpu_modrm;
+                fpu_host_ea      <= cpu_fpu_ea;
+                fpu_host_has_mem <= cpu_fpu_has_mem;
+                fpu_host_mcu80   <= mcu80_rdata;
+                fpu_host_cs      <= cpu_fpu_cs;
+                fpu_host_ip      <= cpu_fpu_ip;
+            end
+        end
+    end
 
     // -------------------------------------------------------------------------
     // Memory Bus Mux (CPU BIU vs. Hardware DMA0/DMA1)
@@ -366,6 +423,8 @@ module nimbus_core (
         .host_rom_addr   (host_rom_addr),
         .host_rom_wdata  (host_rom_wdata),
         .host_rom_rdata  (host_rom_rdata),
+        .host_inv_en     (host_inv_en),
+        .host_inv_idx    (host_inv_idx),
         .ext_req         (ext_req),
         .ext_we          (ext_we),
         .ext_dword_addr  (ext_dword_addr),

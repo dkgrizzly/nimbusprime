@@ -147,6 +147,8 @@ void nmb_apply_ctrl(void)
     if (g_pn.drv_present[1]) c |= NMB_CTRL_DRV_B;
     if (g_pn.drv_wp[0])      c |= NMB_CTRL_WP_A;
     if (g_pn.drv_wp[1])      c |= NMB_CTRL_WP_B;
+    if (g_pn.fpu_en)         c |= NMB_CTRL_FPU_EN;
+    if (g_pn.util_en)        c |= NMB_CTRL_UTIL_EN;
     if ((NMB_CTRL & NMB_CTRL_HOLD_RST) != 0u)
         c |= NMB_CTRL_HOLD_RST;
     NMB_CTRL = c;

@@ -38,7 +38,7 @@ void kvm_osd_redraw(void)
     const uint8_t hdr = 0x4Fu; /* White on Red/Yellow banner */
     const uint8_t hi  = 0x1Eu; /* Yellow on Blue */
 
-    for (uint32_t r = 4u; r <= 18u; ++r) {
+    for (uint32_t r = 4u; r <= 20u; ++r) {
         for (uint32_t c = 10u; c < 70u; ++c)
             osd_put_cell(r, c, ' ', (r == 4u) ? hdr : bg);
     }
@@ -60,21 +60,29 @@ void kvm_osd_redraw(void)
     osd_puts_at(10u, 12u, "Drv A : ", bg);
     osd_puts_at(10u, 20u, g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "Mounted (DDR2)") : "(Empty)", hi);
 
-    osd_puts_at(11u, 12u, "USB   : ", bg);
-    osd_puts_at(11u, 20u, g_pn.usb_ready ? (g_pn.usb_msc_ok ? "HS Hub + MSC" : "HS Hub Ready") : "No Device", hi);
+    osd_puts_at(11u, 12u, "RAMDsk: ", bg);
+    osd_puts_at(11u, 20u, g_pn.ramdisk_mode ? "64 MB (1x64M SASI)" : "64 MB (2x32M SASI)", hi);
 
-    osd_puts_at(12u, 12u, "Net   : ", bg);
-    osd_puts_at(12u, 20u, g_pn.eth_link ? "192.0.2.186 (TFTP/HTTP/SIOB)" : "Down", hi);
+    osd_puts_at(12u, 12u, "8087  : ", bg);
+    osd_puts_at(12u, 20u, g_pn.fpu_en ? "ON " : "OFF", hi);
+    osd_puts_at(12u, 28u, "IBM Util: ", bg);
+    osd_puts_at(12u, 38u, g_pn.util_en ? "ON (PN20162)" : "OFF", hi);
+
+    osd_puts_at(13u, 12u, "USB   : ", bg);
+    osd_puts_at(13u, 20u, g_pn.usb_ready ? (g_pn.usb_msc_ok ? "HS Hub + MSC" : "HS Hub Ready") : "No Device", hi);
+
+    osd_puts_at(14u, 12u, "Net   : ", bg);
+    osd_puts_at(14u, 20u, g_pn.eth_link ? "192.0.2.186 (TFTP/HTTP/SIOB)" : "Down", hi);
 
     uint32_t csip = NMB_DBG_CSIP;
-    osd_puts_at(13u, 12u, "CS:IP : ", bg);
-    osd_puthex16(13u, 20u, (uint16_t)(csip >> 16), hi);
-    osd_put_cell(13u, 24u, ':', hi);
-    osd_puthex16(13u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
+    osd_puts_at(15u, 12u, "CS:IP : ", bg);
+    osd_puthex16(15u, 20u, (uint16_t)(csip >> 16), hi);
+    osd_put_cell(15u, 24u, ':', hi);
+    osd_puthex16(15u, 25u, (uint16_t)(csip & 0xFFFFu), hi);
 
-    osd_puts_at(14u, 12u, "Keys (~cmd on UART / F12 on USB):", bg);
-    osd_puts_at(15u, 12u, "  ~m Toggle OSD   ~1/2/3 BIOS Slot   ~t 8MHz/Turbo", hi);
-    osd_puts_at(16u, 12u, "  ~s Save NVRAM   ~r Warm Reset      ~? Status", hi);
+    osd_puts_at(17u, 12u, "Keys (~cmd on UART / F12 on USB):", bg);
+    osd_puts_at(18u, 12u, "  ~m OSD   ~1/2/3 BIOS   ~t 8MHz/Turbo   ~d RAMDisk", hi);
+    osd_puts_at(19u, 12u, "  ~f 8087  ~u IBM Util   ~s Save NVRAM   ~r Reset", hi);
 }
 
 static uint8_t ascii_to_xt(uint8_t c)
@@ -132,6 +140,20 @@ void kvm_osd_poll(void)
         nmb_apply_ctrl();
         kvm_osd_redraw();
         uart_puts(g_pn.pace_8mhz ? "[CPU] 8MHz\n" : "[CPU] Turbo\n");
+    } else if (c == 'd') {
+        blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
+        kvm_osd_redraw();
+        uart_puts(g_pn.ramdisk_mode ? "[DSK] 1x64M\n" : "[DSK] 2x32M\n");
+    } else if (c == 'f') {
+        g_pn.fpu_en ^= 1u;
+        nmb_apply_ctrl();
+        kvm_osd_redraw();
+        uart_puts(g_pn.fpu_en ? "[FPU] ON\n" : "[FPU] OFF\n");
+    } else if (c == 'u') {
+        g_pn.util_en ^= 1u;
+        nmb_apply_ctrl();
+        kvm_osd_redraw();
+        uart_puts(g_pn.util_en ? "[UTIL] ON\n" : "[UTIL] OFF\n");
     } else if (c == 's') {
         spi_save_nvram_and_cfg();
     } else if (c == 'r') {

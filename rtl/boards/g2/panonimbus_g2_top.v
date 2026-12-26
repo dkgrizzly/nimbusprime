@@ -7,10 +7,11 @@
 `timescale 1ns / 1ps
 
 module panonimbus_g2_top #(
-    parameter integer IS_G2C        = 0,   // 0 = G2 Rev B (XC6SLX150), 1 = G2 Rev C (XC6SLX100)
-    parameter integer DDR2_CLK_MHZ  = 100, // 100 or 50
-    parameter integer SIM_FAST_INIT = 0,
-    parameter         CTRL_HEX      = "build/ctrl_fw.hex"
+    parameter integer IS_G2C         = 0,   // 0 = G2 Rev B (XC6SLX150), 1 = G2 Rev C (XC6SLX100)
+    parameter integer DDR2_CLK_MHZ   = 100, // 100 or 50
+    parameter integer SIM_FAST_INIT  = 0,
+    parameter integer BOOT_ADDR_BITS = 15,  // 15 = 128 KB TCM, 14 = 64 KB TCM
+    parameter         CTRL_HEX       = "build/ctrl_fw.hex"
 ) (
     input  wire        osc_clk,      // 125 MHz CLK125 from 88E1119R (Y13)
     input  wire        button,       // Active-low (H12)
@@ -284,7 +285,7 @@ module panonimbus_g2_top #(
         .SYS_ID_VAL     (G2_SYS_ID),
         .CLK_MHZ        (50),
         .SUPPORT_GMII   (1),
-        .BOOT_ADDR_BITS (13),
+        .BOOT_ADDR_BITS (BOOT_ADDR_BITS),
         .MEM_ADDR_W     (27),
         .SIM_FAST_CHIRP (0),
         .CTRL_HEX       (CTRL_HEX)

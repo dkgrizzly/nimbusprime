@@ -47,6 +47,9 @@ int main(int argc, char** argv) {
     dut->clk_cpu = 0; dut->pix_clk = 0; dut->audio_mclk = 0;
     dut->rst_n = 0; dut->pix_rst_n = 0; dut->audio_rst_n = 0;
     dut->cpu_hold_rst = 1; dut->pace_8mhz_en = 0; dut->ram_1536k_en = 0;
+    dut->fpu_en = 0; dut->util_en = 0; dut->fpu_host_done = 0;
+    dut->host_inv_en = 0; dut->host_inv_idx = 0;
+    dut->host_rtc_wr = 0; dut->host_rtc_sel = 0; dut->host_rtc_wdata = 0;
     dut->host_rom_en = 0; dut->host_rom_wr = 0;
     dut->host_nv_wr = 0; dut->host_dirty_clr = 0;
     dut->osd_clk = 0; dut->osd_en = 0; dut->osd_wr = 0;

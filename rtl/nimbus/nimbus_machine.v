@@ -12,6 +12,26 @@ module nimbus_machine (
     input  wire        cpu_hold_rst,
     input  wire        pace_8mhz_en,
     input  wire        ram_1536k_en,
+    input  wire        fpu_en,
+    input  wire        util_en,
+
+    // Hazard3 8087 FPU Coprocessor Handshake, L1 Invalidate & Utility Board RTC
+    output wire        fpu_host_req,
+    output wire [7:0]  fpu_host_op,
+    output wire [7:0]  fpu_host_modrm,
+    output wire [19:0] fpu_host_ea,
+    output wire        fpu_host_has_mem,
+    output wire [7:0]  fpu_host_mcu80,
+    output wire [15:0] fpu_host_cs,
+    output wire [15:0] fpu_host_ip,
+    input  wire        fpu_host_done,
+    input  wire        host_inv_en,
+    input  wire [11:0] host_inv_idx,
+    input  wire        host_rtc_wr,
+    input  wire        host_rtc_sel,
+    input  wire [31:0] host_rtc_wdata,
+    output wire [31:0] host_rtc_time_r,
+    output wire [31:0] host_rtc_date_r,
 
     // BIOS ROM BRAM Loader (Hazard3)
     input  wire        host_rom_en,
@@ -142,7 +162,10 @@ module nimbus_machine (
     wire [9:0]  unused_umcs;
 
     // Peripheral Address Decode
-    wire sel_vga   = (periph_io_addr <= 16'h0031);
+    wire        util_trap_en;
+    wire        util_sync_nmi;
+    wire sel_vga   = (periph_io_addr <= 16'h002F) && !(util_trap_en && periph_io_addr == 16'h0021);
+    wire sel_util  = util_en && (periph_io_addr >= 16'h0030 && periph_io_addr <= 16'h003F);
     wire sel_mjs   = (periph_io_addr >= 16'h00A0 && periph_io_addr <= 16'h00A5);
     wire sel_psg   = (periph_io_addr >= 16'h00E0 && periph_io_addr <= 16'h00EF);
     wire sel_r400  = (periph_io_addr == 16'h0400);
@@ -150,7 +173,7 @@ module nimbus_machine (
     wire sel_sasi  = (periph_io_addr >= 16'h0410 && periph_io_addr <= 16'h041F);
     wire sel_via   = (periph_io_addr >= 16'h0480 && periph_io_addr <= 16'h049F);
 
-    wire [15:0] vga_rdata;
+    wire [15:0] vga_rdata, util_rdata;
     wire        vga_wait;
     wire [7:0]  mjs_rdata, psg_rdata, fdc_rdata, sasi_rdata, via_rdata;
     wire [7:0]  reg400;
@@ -170,6 +193,7 @@ module nimbus_machine (
     reg [15:0] periph_rdata_mux;
     always @(*) begin
         if (sel_vga)                 periph_rdata_mux = vga_rdata;
+        else if (sel_util)           periph_rdata_mux = util_rdata;
         else if (sel_mjs)            periph_rdata_mux = {8'h00, mjs_rdata};
         else if (sel_psg)            periph_rdata_mux = {8'h00, psg_rdata};
         else if (sel_r400 || sel_fdc)periph_rdata_mux = {8'h00, fdc_rdata};
@@ -184,6 +208,7 @@ module nimbus_machine (
         .cpu_hold_rst        (cpu_hold_rst),
         .pace_8mhz_en        (pace_8mhz_en),
         .ram_1536k_en        (ram_1536k_en),
+        .fpu_en              (fpu_en),
         .host_rom_en         (host_rom_en),
         .host_rom_wr         (host_rom_wr),
         .host_rom_addr       (host_rom_addr),
@@ -226,6 +251,18 @@ module nimbus_machine (
         .ext_via_int3        (via_irq),
         .ext_drq0            (1'b0),
         .ext_drq1            (fdc_drq || sasi_drq),
+        .ext_sync_nmi        (util_sync_nmi),
+        .fpu_host_req        (fpu_host_req),
+        .fpu_host_op         (fpu_host_op),
+        .fpu_host_modrm      (fpu_host_modrm),
+        .fpu_host_ea         (fpu_host_ea),
+        .fpu_host_has_mem    (fpu_host_has_mem),
+        .fpu_host_mcu80      (fpu_host_mcu80),
+        .fpu_host_cs         (fpu_host_cs),
+        .fpu_host_ip         (fpu_host_ip),
+        .fpu_host_done       (fpu_host_done),
+        .host_inv_en         (host_inv_en),
+        .host_inv_idx        (host_inv_idx),
         .dbg_cs              (dbg_cs),
         .dbg_ip              (dbg_ip),
         .dbg_halt            (dbg_halt),
@@ -259,6 +296,30 @@ module nimbus_machine (
         .vid_g          (vid_g),
         .vid_b          (vid_b),
         .vid_frame_tick (vid_frame_tick)
+    );
+
+    nimbus_ibm_util u_ibm_util (
+        .clk             (clk_cpu),
+        .rst_n           (rst_n && !cpu_hold_rst),
+        .util_en         (util_en),
+        .io_rd           (periph_io_rd && sel_util),
+        .io_wr           (periph_io_wr && sel_util),
+        .io_word         (periph_io_word),
+        .io_addr         (periph_io_addr[3:0]),
+        .io_wdata        (periph_io_wdata),
+        .io_rdata        (util_rdata),
+        .snoop_io_rd     (periph_io_rd),
+        .snoop_io_wr     (periph_io_wr),
+        .snoop_word      (periph_io_word),
+        .snoop_addr      (periph_io_addr),
+        .snoop_wdata     (periph_io_wdata),
+        .trap_en_out     (util_trap_en),
+        .sync_nmi        (util_sync_nmi),
+        .host_rtc_wr     (host_rtc_wr),
+        .host_rtc_sel    (host_rtc_sel),
+        .host_rtc_wdata  (host_rtc_wdata),
+        .host_rtc_time_r (host_rtc_time_r),
+        .host_rtc_date_r (host_rtc_date_r)
     );
 
     nimbus_ay8910 u_psg (

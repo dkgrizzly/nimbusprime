@@ -59,9 +59,12 @@ make pack-flash
      - `~m` — Toggle `80×32` Hardware OSD overlay
      - `~1` / `~2` / `~3` — Switch BIOS (`v1.32f` / `v1.31a` / `v1.40d`) & warm-reset Nimbus
      - `~t` — Toggle CPU speed between stock `8.000 MHz` and `25.000 MHz` Turbo
+     - `~d` — Toggle `64 MB` DDR2 SASI RAMDisk geometry (`2×32 MB` LUN 0/1 default ↔ `1×64 MB` LUN 0)
+     - `~f` — Toggle Intel 8087 FPU (`ESC` hardware intercept -> Hazard3 80-bit IEEE-754)
+     - `~u` — Toggle IBM Mode Utility Board (PN 20162, `$0030–$003F`, NMI traps & `PCF8573` RTC)
      - `~s` — Persist `ER59256` NVRAM & settings to SPI flash (`PNCF`)
      - `~r` — Warm-reset RM Nimbus PC-186
-     - `~?` — Print live `CS:IP`, Drive A status, and active BIOS slot
+     - `~?` — Print live `CS:IP`, Drive A status, RAMDisk/FPU/Utility state, and active BIOS slot
 5. **Ethernet (`Marvell 88E1119R`, default IP `192.0.2.186`):**
    - Push floppy, SASI HD, or custom BIOS images live into DDR2/BRAM:
      ```bash

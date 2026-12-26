@@ -10,7 +10,7 @@ module panonimbus_soc #(
     parameter [31:0]  SYS_ID_VAL     = 32'h504E_0201, // "PN" G2B=0201, G2C=0202
     parameter integer CLK_MHZ        = 50,
     parameter integer SUPPORT_GMII   = 1,
-    parameter integer BOOT_ADDR_BITS = 13,            // 32 KB Dual-Port BRAM TCM
+    parameter integer BOOT_ADDR_BITS = 15,            // 128 KB Dual-Port BRAM TCM (14 = 64 KB)
     parameter integer MEM_ADDR_W     = 27,            // 128 MB DDR2
     parameter integer SIM_FAST_CHIRP = 0,
     parameter         CTRL_HEX       = "build/ctrl_fw.hex"
@@ -254,7 +254,7 @@ module panonimbus_soc #(
         SLV_USB     = 4'd9,
         SLV_DRAM    = 4'd10;
 
-    wire is_sram     = (d_haddr[31:16] == 16'h0000);
+    wire is_sram     = (d_haddr[31:BOOT_ADDR_BITS+2] == {(30-BOOT_ADDR_BITS){1'b0}});
     wire is_mmio0    = (d_haddr[31:16] == 16'h1000);
     wire is_nmb_rom  = (d_haddr[31:16] == 16'h1001);
     wire is_usb      = (d_haddr[31:16] == 16'h2000);
@@ -325,11 +325,13 @@ module panonimbus_soc #(
     assign d_hresp  = d_hresp_mux;
 
     // -------------------------------------------------------------------------
-    // 32 KB Dual-Port BRAM TCM (0x0000_0000)
+    // Dual-Port BRAM TCM (0x0000_0000; 128 KB default, 64 KB fallback)
+    // PORTB_SHARED_RW=1 avoids BRAM duplication and removes db_req -> ENB path.
     // -------------------------------------------------------------------------
     boot_sram #(
-        .INIT_HEX  (CTRL_HEX),
-        .ADDR_BITS (BOOT_ADDR_BITS)
+        .INIT_HEX        (CTRL_HEX),
+        .ADDR_BITS       (BOOT_ADDR_BITS),
+        .PORTB_SHARED_RW (1)
     ) u_tcm (
         .clk          (clk_50),
         .rst_n        (rst_n),
@@ -606,7 +608,13 @@ module panonimbus_soc #(
     // -------------------------------------------------------------------------
     // RM Nimbus PC-186 Machine + AHB-Lite Control Bridge (0x1000_6000..0x1001_FFFF)
     // -------------------------------------------------------------------------
-    wire        nmb_cpu_hold_rst, nmb_pace_8mhz, nmb_ram_1536k, nmb_osd_en;
+    wire        nmb_cpu_hold_rst, nmb_pace_8mhz, nmb_ram_1536k, nmb_fpu_en, nmb_util_en, nmb_osd_en;
+    wire        nmb_fpu_req, nmb_fpu_has_mem, nmb_fpu_done, nmb_inv_en, nmb_rtc_wr, nmb_rtc_sel;
+    wire [7:0]  nmb_fpu_op, nmb_fpu_modrm, nmb_fpu_mcu80;
+    wire [19:0] nmb_fpu_ea;
+    wire [15:0] nmb_fpu_cs, nmb_fpu_ip;
+    wire [11:0] nmb_inv_idx;
+    wire [31:0] nmb_rtc_wdata, nmb_rtc_time_r, nmb_rtc_date_r;
     wire [1:0]  nmb_fdc_present, nmb_fdc_wp;
     wire        nmb_rom_en, nmb_rom_wr;
     wire [13:0] nmb_rom_addr;
@@ -667,6 +675,24 @@ module panonimbus_soc #(
         .cpu_hold_rst          (nmb_cpu_hold_rst),
         .pace_8mhz_en          (nmb_pace_8mhz),
         .ram_1536k_en          (nmb_ram_1536k),
+        .fpu_en                (nmb_fpu_en),
+        .util_en               (nmb_util_en),
+        .fpu_host_req          (nmb_fpu_req),
+        .fpu_host_op           (nmb_fpu_op),
+        .fpu_host_modrm        (nmb_fpu_modrm),
+        .fpu_host_ea           (nmb_fpu_ea),
+        .fpu_host_has_mem      (nmb_fpu_has_mem),
+        .fpu_host_mcu80        (nmb_fpu_mcu80),
+        .fpu_host_cs           (nmb_fpu_cs),
+        .fpu_host_ip           (nmb_fpu_ip),
+        .fpu_host_done         (nmb_fpu_done),
+        .host_inv_en           (nmb_inv_en),
+        .host_inv_idx          (nmb_inv_idx),
+        .host_rtc_wr           (nmb_rtc_wr),
+        .host_rtc_sel          (nmb_rtc_sel),
+        .host_rtc_wdata        (nmb_rtc_wdata),
+        .host_rtc_time_r       (nmb_rtc_time_r),
+        .host_rtc_date_r       (nmb_rtc_date_r),
         .osd_en                (nmb_osd_en),
         .fdc_drv_present       (nmb_fdc_present),
         .fdc_drv_wp            (nmb_fdc_wp),
@@ -740,6 +766,24 @@ module panonimbus_soc #(
         .cpu_hold_rst          (nmb_cpu_hold_rst),
         .pace_8mhz_en          (nmb_pace_8mhz),
         .ram_1536k_en          (nmb_ram_1536k),
+        .fpu_en                (nmb_fpu_en),
+        .util_en               (nmb_util_en),
+        .fpu_host_req          (nmb_fpu_req),
+        .fpu_host_op           (nmb_fpu_op),
+        .fpu_host_modrm        (nmb_fpu_modrm),
+        .fpu_host_ea           (nmb_fpu_ea),
+        .fpu_host_has_mem      (nmb_fpu_has_mem),
+        .fpu_host_mcu80        (nmb_fpu_mcu80),
+        .fpu_host_cs           (nmb_fpu_cs),
+        .fpu_host_ip           (nmb_fpu_ip),
+        .fpu_host_done         (nmb_fpu_done),
+        .host_inv_en           (nmb_inv_en),
+        .host_inv_idx          (nmb_inv_idx),
+        .host_rtc_wr           (nmb_rtc_wr),
+        .host_rtc_sel          (nmb_rtc_sel),
+        .host_rtc_wdata        (nmb_rtc_wdata),
+        .host_rtc_time_r       (nmb_rtc_time_r),
+        .host_rtc_date_r       (nmb_rtc_date_r),
         .host_rom_en           (nmb_rom_en),
         .host_rom_wr           (nmb_rom_wr),
         .host_rom_addr         (nmb_rom_addr),

@@ -227,8 +227,8 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
 
 static void store_upload_bytes(uint8_t tgt, uint32_t off, const uint8_t *data, uint32_t len)
 {
-    uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_SASI_HD : DDR2_STAGING;
-    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? (16u * 1024u * 1024u) : (1024u * 1024u);
+    uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
+    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? RAMDISK_BYTES : (16u * 1024u * 1024u);
     for (uint32_t i = 0u; i < len && (off + i) < max_len; ++i) {
         uint32_t a = base + off + i;
         uint32_t w = REG32(a & ~3u);
@@ -366,12 +366,24 @@ static void handle_tcp(const uint8_t src_mac[6], const uint8_t src_ip[4],
             g_http_put_got += plen;
             send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x10u, 0, 0u);
         } else if (str_starts(pay, plen, "GET ")) {
-            static const char resp[] =
+            static const char hdr_p1[] =
                 "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n"
-                "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"status\":\"ok\"}\n";
-            uint16_t rlen = (uint16_t)(sizeof(resp) - 1u);
+                "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
+            static const char hdr_p2[] = "\",\"fpu_8087\":";
+            static const char hdr_p3[] = ",\"ibm_util\":";
+            static const char hdr_p4[] = ",\"status\":\"ok\"}\n";
+            uint8_t rbuf[200];
+            uint16_t rlen = 0u;
+            for (uint32_t i = 0u; hdr_p1[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p1[i];
+            const char *rm = g_pn.ramdisk_mode ? "1x64M" : "2x32M";
+            for (uint32_t i = 0u; rm[i]; ++i) rbuf[rlen++] = (uint8_t)rm[i];
+            for (uint32_t i = 0u; hdr_p2[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p2[i];
+            rbuf[rlen++] = g_pn.fpu_en ? '1' : '0';
+            for (uint32_t i = 0u; hdr_p3[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p3[i];
+            rbuf[rlen++] = g_pn.util_en ? '1' : '0';
+            for (uint32_t i = 0u; hdr_p4[i]; ++i) rbuf[rlen++] = (uint8_t)hdr_p4[i];
             send_tcp(src_mac, src_ip, PORT_HTTP, sport, g_tcp_seq, g_tcp_ack, 0x19u,
-                     (const uint8_t *)resp, rlen); /* FIN+PSH+ACK */
+                     rbuf, rlen); /* FIN+PSH+ACK */
             g_tcp_seq += rlen + 1u;
             g_tcp_state = 0u;
         } else if (str_starts(pay, plen, "PUT /")) {

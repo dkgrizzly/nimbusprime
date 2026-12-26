@@ -107,6 +107,8 @@
 #define NMB_CTRL_WP_A     (1u << 6)
 #define NMB_CTRL_WP_B     (1u << 7)
 #define NMB_CTRL_VID_DYN  (1u << 8)
+#define NMB_CTRL_FPU_EN   (1u << 9)
+#define NMB_CTRL_UTIL_EN  (1u << 10)
 
 #define NMB_STAT_FDC_REQ  (1u << 0)
 #define NMB_STAT_FDC_WR   (1u << 1)
@@ -119,6 +121,17 @@
 #define NMB_STAT_CHB_FULL (1u << 8)
 #define NMB_STAT_CHB_EMP  (1u << 9)
 #define NMB_STAT_HALT     (1u << 10)
+#define NMB_STAT_FRAME    (1u << 11)
+#define NMB_STAT_FPU_REQ  (1u << 12)
+
+/* M7 8087 FPU Coprocessor Bridge, L1 Cache Invalidate, & Utility Board RTC */
+#define NMB_FPU_CMD       REG32(NMB_BASE + 0x80u)
+#define NMB_FPU_EA        REG32(NMB_BASE + 0x84u)
+#define NMB_FPU_CSIP      REG32(NMB_BASE + 0x88u)
+#define NMB_FPU_ACK       REG32(NMB_BASE + 0x8Cu)
+#define NMB_MMU_INV       REG32(NMB_BASE + 0x90u)
+#define NMB_RTC_TIME      REG32(NMB_BASE + 0x94u)
+#define NMB_RTC_DATE      REG32(NMB_BASE + 0x98u)
 
 /* 80x32 Hardware OSD BRAM (0x1000_8000) & 64 KB BIOS ROM BRAM (0x1001_0000) */
 #define NMB_OSD_BASE      0x10008000u
@@ -145,8 +158,13 @@
 #define DDR2_NIMBUS_RAM   0x80000000u /* 1.5 MB: Nimbus PC-186 Main RAM */
 #define DDR2_FLOPPY_A     0x80200000u /* 1.0 MB: Drive A: raw 720 KB image */
 #define DDR2_FLOPPY_B     0x80300000u /* 1.0 MB: Drive B: raw 720 KB image */
-#define DDR2_SASI_HD      0x80400000u /* 16  MB: SASI Hard Disk image */
-#define DDR2_STAGING      0x81400000u /* 1.0 MB: USB/TFTP/HTTP staging & DDR2 test */
+#define DDR2_STAGING      0x80400000u /* 16  MB: USB/TFTP/HTTP staging & DDR2 test */
+#define DDR2_RAMDISK      0x82000000u /* 64  MB: SASI RAMDisk (0x8200_0000..0x85FF_FFFF) */
+#define DDR2_SASI_HD      DDR2_RAMDISK
+#define RAMDISK_BYTES     (64u * 1024u * 1024u)
+#define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 131072 sectors */
+#define RAMDISK_LUN_BYTES (32u * 1024u * 1024u)
+#define RAMDISK_LUN32_SEC 65535u /* Max 16-bit sector count for MS-DOS 3.10C FAT16 */
 
 /* SPI Flash Partition Magic Constants (NO floppies stored in SPI!) */
 #define PNRM_MAGIC        0x504E524Du /* "PNRM" BIOS Pack */
@@ -165,7 +183,11 @@ typedef struct {
     uint8_t  osd_visible;
     uint8_t  drv_present[2];  /* Drive A / Drive B loaded in DDR2 */
     uint8_t  drv_wp[2];
-    uint32_t sasi_sectors;    /* 0 = no SASI HD mounted */
+    uint32_t sasi_sectors;    /* Total SASI RAMDisk sectors (131072 = 64 MB) */
+    uint8_t  ramdisk_mode;    /* 0 = 2x32 MB LUN0/LUN1 (DOS 3.10C), 1 = 1x64 MB LUN0 */
+    uint8_t  fpu_en;          /* 1 = Intel 8087 FPU enabled */
+    uint8_t  util_en;         /* 1 = IBM Mode Utility Board (PN 20162) enabled */
+    uint32_t fpu_ops;         /* Telemetry counter of executed 8087 instructions */
     uint8_t  usb_ready;
     uint8_t  usb_msc_ok;
     uint8_t  usb_kbd_ok;
@@ -197,9 +219,14 @@ void     spi_load_nvram_and_cfg(void);
 void     spi_save_nvram_and_cfg(void);
 
 void     blk_init(void);
+void     blk_ramdisk_format_all(void);
+void     blk_ramdisk_set_mode(uint8_t mode_1x64);
 int      blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, const char *name);
 int      blk_mount_sasi_from_ddr2(uint32_t byte_len);
 void     blk_poll(void);
+
+void     fpu8087_init(void);
+void     fpu8087_poll(void);
 
 void     usb_host_init_and_scan(void);
 void     usb_host_poll(void);

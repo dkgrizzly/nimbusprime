@@ -6,7 +6,18 @@ SHELL := /bin/bash
 BOARD            ?= g2b
 BIOS_VER         ?= v1.32f
 DDR2_CLK_MHZ     ?= 100
+TCM_KB           ?= 128
 NIMBUS_MEDIA_DIR ?=
+
+ifeq ($(TCM_KB),64)
+  TCM_ADDR_BITS := 14
+  TCM_WORDS     := 16384
+  TCM_LD        := fw/ctrl/ctrl_64k.ld
+else
+  TCM_ADDR_BITS := 15
+  TCM_WORDS     := 32768
+  TCM_LD        := fw/ctrl/ctrl.ld
+endif
 
 ifeq ($(BOARD),g2c)
   FPGA_PART := xc6slx100-3-fgg484
@@ -83,6 +94,7 @@ NIMBUS_M3_SRCS := \
 	rtl/nimbus/nimbus_via6522.v \
 	rtl/nimbus/nimbus_fdc_if.v \
 	rtl/nimbus/nimbus_sasi_if.v \
+	rtl/nimbus/nimbus_ibm_util.v \
 	rtl/nimbus/nimbus_machine.v
 
 CTRL_FW_SRCS := \
@@ -90,6 +102,7 @@ CTRL_FW_SRCS := \
 	fw/ctrl/board_init.c \
 	fw/ctrl/spi_flash.c \
 	fw/ctrl/blk_srv.c \
+	fw/ctrl/fpu8087.c \
 	fw/ctrl/usb_host.c \
 	fw/ctrl/kvm_osd.c \
 	fw/ctrl/net_eth.c \
@@ -229,18 +242,18 @@ test-m3-welcome-boot: $(BUILD_DIR)
 
 test-m3: check-licenses check-privacy test-m3-unit test-m3-welcome-boot
 
-ctrl-fw: $(BUILD_DIR) $(CTRL_FW_SRCS) fw/ctrl/ctrl.ld fw/ctrl/regs.h
+ctrl-fw: $(BUILD_DIR) $(CTRL_FW_SRCS) $(TCM_LD) fw/ctrl/regs.h
 	$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
 		-Wl,--no-warn-rwx-segments \
-		-Ifw/ctrl -T fw/ctrl/ctrl.ld $(CTRL_FW_SRCS) -lgcc -o $(BUILD_DIR)/ctrl_fw.elf
+		-Ifw/ctrl -T $(TCM_LD) $(CTRL_FW_SRCS) -lgcc -o $(BUILD_DIR)/ctrl_fw.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/ctrl_fw.elf $(BUILD_DIR)/ctrl_fw.bin
 	$(RV_SIZE) $(BUILD_DIR)/ctrl_fw.elf
-	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/ctrl_fw.hex --words 8192 $(BUILD_DIR)/ctrl_fw.bin
+	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/ctrl_fw.hex --words $(TCM_WORDS) $(BUILD_DIR)/ctrl_fw.bin
 
 test-m4-soc: ctrl-fw
 	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
 	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
-		$(VERILATOR_WARNS) $(HAZARD3_INC) \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) -GBOOT_ADDR_BITS=$(TCM_ADDR_BITS) \
 		--Mdir $(BUILD_DIR)/obj_m4_soc --top-module panonimbus_m4_sim_top \
 		$(SOC_SRCS) sim/models/ulpi_hs_hub_model.v \
 		sim/tb/panonimbus_m4_sim_top.v sim/verilator/tb_panonimbus_m4_soc.cpp
@@ -248,7 +261,7 @@ test-m4-soc: ctrl-fw
 
 test-m4-g2-elab: ctrl-fw
 	$(VERILATOR) --lint-only --no-timing -DSIMULATION $(VERILATOR_WARNS) -Wno-STMTDLY -Wno-MULTIDRIVEN \
-		$(HAZARD3_INC) --top-module panonimbus_g2_top \
+		$(HAZARD3_INC) -GBOOT_ADDR_BITS=$(TCM_ADDR_BITS) --top-module panonimbus_g2_top \
 		$(SOC_SRCS) rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v \
 		rtl/boards/g2/g2_clock_reset.v rtl/boards/g2/g2_video_clkgen.v \
 		rtl/boards/g2/g2_audio_clkgen.v rtl/boards/g2/dvi_ch7301_tx.v \
@@ -260,13 +273,29 @@ test-m4: check-licenses check-privacy test-m4-g2-elab test-m4-soc
 test-m5-eth: ctrl-fw
 	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
 	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
-		$(VERILATOR_WARNS) $(HAZARD3_INC) \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) -GBOOT_ADDR_BITS=$(TCM_ADDR_BITS) \
 		--Mdir $(BUILD_DIR)/obj_m5_eth --top-module panonimbus_m4_sim_top \
 		$(SOC_SRCS) sim/models/ulpi_hs_hub_model.v \
 		sim/tb/panonimbus_m4_sim_top.v sim/verilator/tb_panonimbus_m5_eth.cpp
 	$(BUILD_DIR)/obj_m5_eth/Vpanonimbus_m4_sim_top
 
 test-m5: check-licenses check-privacy test-m5-eth
+
+test-m7-unit: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m7_unit.vvp \
+		rtl/nimbus/nimbus_ibm_util.v sim/tb/tb_nimbus_m7_unit.v
+	$(VVP) $(BUILD_DIR)/tb_nimbus_m7_unit.vvp
+
+test-m7-soc: ctrl-fw
+	$(PYTHON) tools/mk_sim_usb_fat.py $(BUILD_DIR)/m4_usb_fat.hex
+	$(VERILATOR) --cc --exe --build -j 4 -O2 -CFLAGS "-O2 -std=c++17" -DSIMULATION \
+		$(VERILATOR_WARNS) $(HAZARD3_INC) -GBOOT_ADDR_BITS=$(TCM_ADDR_BITS) \
+		--Mdir $(BUILD_DIR)/obj_m7_soc --top-module panonimbus_m4_sim_top \
+		$(SOC_SRCS) sim/models/ulpi_hs_hub_model.v \
+		sim/tb/panonimbus_m4_sim_top.v sim/verilator/tb_panonimbus_m7.cpp
+	$(BUILD_DIR)/obj_m7_soc/Vpanonimbus_m4_sim_top
+
+test-m7: check-licenses check-privacy test-m7-unit test-m7-soc
 
 G2_SYNTH_SRCS := \
 	$(SOC_SRCS) \
@@ -283,7 +312,7 @@ define YOSYS_SYNTH_G2
 	$(YOSYS) -q -l $(BUILD_DIR)/ise_$(1)/yosys_$(1).log -p "\
 		verilog_defines -DTARGET_XC6S -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
 		read_verilog -defer $(HAZARD3_INC) $(G2_SYNTH_SRCS); \
-		chparam -set IS_G2C $(2) -set DDR2_CLK_MHZ $(DDR2_CLK_MHZ) -set CTRL_HEX \"$(CURDIR)/$(BUILD_DIR)/ctrl_fw.hex\" panonimbus_g2_top; \
+		chparam -set IS_G2C $(2) -set DDR2_CLK_MHZ $(DDR2_CLK_MHZ) -set BOOT_ADDR_BITS $(TCM_ADDR_BITS) -set CTRL_HEX \"$(CURDIR)/$(BUILD_DIR)/ctrl_fw.hex\" panonimbus_g2_top; \
 		synth_xilinx -family xc6s -ise -flatten -nowidelut -top panonimbus_g2_top; \
 		delete t:\$$scopeinfo; \
 		stat; \
@@ -298,8 +327,8 @@ define ISE_PAR_G2
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR)/ise_$(1) && \
 	ngdbuild -aul -p $(2) -uc ../../$(BOARD_UCF) panonimbus_$(1).edif panonimbus_$(1).ngd && \
-	map -p $(2) -pr b -ol high -w -o panonimbus_$(1)_map.ncd panonimbus_$(1).ngd panonimbus_$(1).pcf && \
-	par -ol high -w panonimbus_$(1)_map.ncd panonimbus_$(1).ncd panonimbus_$(1).pcf && \
+	map -p $(2) -pr b -ol high -xe n -register_duplication on -w -o panonimbus_$(1)_map.ncd panonimbus_$(1).ngd panonimbus_$(1).pcf && \
+	par -ol high -xe n -w panonimbus_$(1)_map.ncd panonimbus_$(1).ncd panonimbus_$(1).pcf && \
 	trce -v 3 -s $(3) -n 5 -fastpaths panonimbus_$(1).ncd panonimbus_$(1).pcf -o panonimbus_$(1).twr && \
 	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g ConfigRate:26 -g Compress panonimbus_$(1).ncd panonimbus_$(1).bit panonimbus_$(1).pcf && \
 	$(PYTHON) ../../tools/bit2bin.py panonimbus_$(1).bit -o ../panonimbus_$(1).bin

@@ -145,7 +145,7 @@ module boot_sram #(
                     if (db_dph_wstrb[1]) mem[portb_addr][15:8]  <= db_hwdata[15:8];
                     if (db_dph_wstrb[2]) mem[portb_addr][23:16] <= db_hwdata[23:16];
                     if (db_dph_wstrb[3]) mem[portb_addr][31:24] <= db_hwdata[31:24];
-                end else if (rd_pend || (db_req && !db_hwrite)) begin
+                end else begin
                     db_rdata_raw <= mem[portb_addr];
                 end
             end

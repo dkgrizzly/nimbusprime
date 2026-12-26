@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus Hazard3 RV32IMC Control Plane Linker Script (32 KB Dual-Port BRAM TCM) */
+/* PanoNimbus Hazard3 RV32IC Control Plane Linker Script (128 KB Dual-Port BRAM TCM) */
 
 ENTRY(_start)
 
 MEMORY {
-    TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 32K
+    TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 128K
 }
 
 SECTIONS {

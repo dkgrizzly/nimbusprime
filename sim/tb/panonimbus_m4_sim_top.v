@@ -5,8 +5,9 @@
 `timescale 1ns / 1ps
 
 module panonimbus_m4_sim_top #(
-    parameter CTRL_HEX      = "build/ctrl_fw.hex",
-    parameter USB_DISK_HEX  = "build/m4_usb_fat.hex"
+    parameter integer BOOT_ADDR_BITS = 15,
+    parameter         CTRL_HEX       = "build/ctrl_fw.hex",
+    parameter         USB_DISK_HEX   = "build/m4_usb_fat.hex"
 ) (
     input  wire        clk_50,
     input  wire        clk_25,
@@ -109,7 +110,7 @@ module panonimbus_m4_sim_top #(
         .SYS_ID_VAL     (32'h504E_0201),
         .CLK_MHZ        (50),
         .SUPPORT_GMII   (1),
-        .BOOT_ADDR_BITS (13),
+        .BOOT_ADDR_BITS (BOOT_ADDR_BITS),
         .MEM_ADDR_W     (27),
         .SIM_FAST_CHIRP (1),
         .CTRL_HEX       (CTRL_HEX)

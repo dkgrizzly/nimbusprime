@@ -200,8 +200,8 @@ int main(int argc, char** argv) {
         rel += 65536;
     }
 
-    // 32 MB backing store for DDR2 (covers 0x8000_0000..0x81FF_FFFF)
-    g_ddr2.assign(8u * 1024u * 1024u, 0u);
+    // 128 MB backing store for DDR2 (covers 0x8000_0000..0x87FF_FFFF including 64 MB RAMDisk)
+    g_ddr2.assign(32u * 1024u * 1024u, 0u);
 
     auto* dut = new Vpanonimbus_m4_sim_top;
     dut->clk_50 = 0; dut->clk_25 = 0; dut->pix_clk = 0; dut->audio_mclk = 0; dut->ulpi_clk = 0;

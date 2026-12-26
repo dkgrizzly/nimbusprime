@@ -204,7 +204,8 @@ int main(int argc, char** argv) {
     wr_le32(g_flash.data() + pb + 16 + 8, 0x1000u);
     wr_le32(g_flash.data() + pb + 16 + 12, 256u); // Fast boot for M5 net test
 
-    g_ddr2.assign(8u * 1024u * 1024u, 0u);
+    // 128 MB backing store for DDR2 (covers 0x8000_0000..0x87FF_FFFF including 64 MB RAMDisk)
+    g_ddr2.assign(32u * 1024u * 1024u, 0u);
 
     auto* dut = new Vpanonimbus_m4_sim_top;
     dut->clk_50 = 0; dut->clk_25 = 0; dut->pix_clk = 0; dut->audio_mclk = 0; dut->ulpi_clk = 0;
