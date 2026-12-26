@@ -114,6 +114,9 @@ module nimbus_core #(
     reg [4:0] tmr2_acc;
     reg       tmr_tick_2mhz;
 
+    wire [5:0] pace_next = {1'b0, pace_acc} + {1'b0, PACE_STEP};
+    wire [5:0] tmr2_next = {1'b0, tmr2_acc} + {1'b0, TMR2_STEP};
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             pace_acc      <= 5'd0;
@@ -121,19 +124,19 @@ module nimbus_core #(
             tmr2_acc      <= 5'd0;
             tmr_tick_2mhz <= 1'b0;
         end else begin
-            if (pace_acc + PACE_STEP >= 5'd25) begin
-                pace_acc <= pace_acc + PACE_STEP - 5'd25;
+            if (pace_next >= 6'd25) begin
+                pace_acc <= pace_next - 6'd25;
                 pace_ce  <= 1'b1;
             end else begin
-                pace_acc <= pace_acc + PACE_STEP;
+                pace_acc <= pace_next[4:0];
                 pace_ce  <= 1'b0;
             end
 
-            if (tmr2_acc + TMR2_STEP >= 5'd25) begin
-                tmr2_acc      <= tmr2_acc + TMR2_STEP - 5'd25;
+            if (tmr2_next >= 6'd25) begin
+                tmr2_acc      <= tmr2_next - 6'd25;
                 tmr_tick_2mhz <= 1'b1;
             end else begin
-                tmr2_acc      <= tmr2_acc + TMR2_STEP;
+                tmr2_acc      <= tmr2_next[4:0];
                 tmr_tick_2mhz <= 1'b0;
             end
         end
@@ -350,7 +353,7 @@ module nimbus_core #(
     wire dec_sio   = (io_addr_any[15:3] == 13'h001E); // $00F0-$00F7
     wire dec_int   = dec_pcb || dec_mcu80 || dec_reg92 || dec_ipc || dec_sio;
 
-    wire        cpu_io_rd_ungated = cpu_rst_n && !cpu_in_reset && !mmu_stall && !dma_busy && !dma_can_start && !pace_stall && biu_ce186 && cpu_iorq && !cpu_wr;
+    wire        cpu_io_rd_ungated = cpu_rst_n && !cpu_in_reset && !mmu_stall && !dma_busy && !dma_can_start && biu_ce186 && cpu_iorq && !cpu_wr;
     assign periph_io_rd_raw = (dma_busy ? dma_io_rd : cpu_io_rd_ungated) && !dec_int;
     assign periph_io_rd     = io_rd_any && !dec_int;
     assign periph_io_wr    = io_wr_any && !dec_int;

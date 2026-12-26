@@ -231,11 +231,15 @@ module nimbus_sio (
                             3'd7: begin // Return from Interrupt (RETI)
                                 in_svc_a <= 1'b0;
                                 in_svc_b <= 1'b0;
+                                if (rxa_cnt != 7'd0 && wr_a[1][4:3] != 2'b00) rx_irq_a <= 1'b1;
+                                if (rxb_cnt != 7'd0 && wr_b[1][4:3] != 2'b00) rx_irq_b <= 1'b1;
                             end
                             default: ;
                         endcase
                     end else begin
                         wr_a[ptr_a] <= io_wdata;
+                        if (ptr_a == 3'd1 && io_wdata[4:3] != 2'b00 && rxa_cnt != 7'd0)
+                            rx_irq_a <= 1'b1;
                         ptr_a       <= 3'd0;
                     end
                 end else begin
@@ -243,8 +247,14 @@ module nimbus_sio (
                         wr_b[0] <= io_wdata;
                         ptr_b   <= io_wdata[2:0];
                         case (io_wdata[5:3])
-                            3'd3: begin // Channel Reset
-                                for (i = 0; i < 8; i = i + 1) wr_b[i] <= 8'h00;
+                            3'd3: begin // Channel Reset (preserve shared WR2 and WR1[2] SAV per Z80-SIO silicon)
+                                wr_b[0] <= 8'h00;
+                                wr_b[1] <= {5'b00000, wr_b[1][2], 2'b00};
+                                wr_b[3] <= 8'h00;
+                                wr_b[4] <= 8'h00;
+                                wr_b[5] <= 8'h00;
+                                wr_b[6] <= 8'h00;
+                                wr_b[7] <= 8'h00;
                                 ptr_b <= 3'd0; rx_irq_b <= 1'b0; tx_irq_b <= 1'b0; in_svc_b <= 1'b0;
                                 rxb_rd <= 6'd0; rxb_wr <= 6'd0; rxb_cnt <= 7'd0;
                             end
@@ -252,11 +262,15 @@ module nimbus_sio (
                             3'd7: begin
                                 in_svc_a <= 1'b0;
                                 in_svc_b <= 1'b0;
+                                if (rxa_cnt != 7'd0 && wr_a[1][4:3] != 2'b00) rx_irq_a <= 1'b1;
+                                if (rxb_cnt != 7'd0 && wr_b[1][4:3] != 2'b00) rx_irq_b <= 1'b1;
                             end
                             default: ;
                         endcase
                     end else begin
                         wr_b[ptr_b] <= io_wdata;
+                        if (ptr_b == 3'd1 && io_wdata[4:3] != 2'b00 && rxb_cnt != 7'd0)
+                            rx_irq_b <= 1'b1;
                         ptr_b       <= 3'd0;
                     end
                 end

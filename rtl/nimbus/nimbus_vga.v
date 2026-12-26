@@ -489,7 +489,8 @@ module nimbus_vga #(
             for (pi = 0; pi < 16; pi = pi + 1)
                 vga_pal[pi] <= pi[3:0];
         end else begin
-            rd_hold_release <= 1'b0;
+            if (io_rd || !io_rd_raw)
+                rd_hold_release <= 1'b0;
             case (st)
                 ST_CLR: begin
                     if (clr_ptr == 14'd10239)

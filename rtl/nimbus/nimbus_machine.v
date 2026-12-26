@@ -151,15 +151,16 @@ module nimbus_machine #(
     localparam [4:0] PSG_STEP = (CLK_DIV3 != 0) ? 5'd3 : 5'd2;
     reg [4:0] psg_acc;
     reg       tick_2mhz;
+    wire [5:0] psg_next = {1'b0, psg_acc} + {1'b0, PSG_STEP};
     always @(posedge clk_cpu or negedge rst_n) begin
         if (!rst_n) begin
             psg_acc   <= 5'd0;
             tick_2mhz <= 1'b0;
-        end else if (psg_acc + PSG_STEP >= 5'd25) begin
-            psg_acc   <= psg_acc + PSG_STEP - 5'd25;
+        end else if (psg_next >= 6'd25) begin
+            psg_acc   <= psg_next - 6'd25;
             tick_2mhz <= 1'b1;
         end else begin
-            psg_acc   <= psg_acc + PSG_STEP;
+            psg_acc   <= psg_next[4:0];
             tick_2mhz <= 1'b0;
         end
     end

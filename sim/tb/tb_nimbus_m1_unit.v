@@ -238,6 +238,28 @@ module tb_nimbus_m1_unit;
         end
         sio_rd <= 1'b1; @(posedge clk); sio_rd <= 1'b0;
 
+        // Issue RETI (0x38 to Ch A ctrl), then reset Ch B (0x18 to Ch B ctrl).
+        // Verify shared WR2=0x80 and WR1[2]=1 survive Ch B Channel Reset (prevents INT 00h Divide overflow).
+        sio_wr <= 1'b1; sio_addr <= 3'd4; sio_wdata <= 8'h38; @(posedge clk);
+        sio_addr <= 3'd6; sio_wdata <= 8'h18; @(posedge clk);
+        sio_wr <= 1'b0; @(posedge clk);
+
+        cha_push <= 1'b1; cha_data <= 8'h1F; @(posedge clk);
+        cha_push <= 1'b0; @(posedge clk); #1;
+        if (!int0_req || int0_vec !== 8'h8C) begin
+            $display("FAIL: SIO ChA RX vector after ChB reset expected 0x8C, got req=%b vec=0x%02x", int0_req, int0_vec);
+            $finish(1);
+        end
+        int0_ack <= 1'b1; @(posedge clk); int0_ack <= 1'b0;
+        sio_addr <= 3'd0; #1;
+        if (sio_rdata !== 8'h1F) begin
+            $display("FAIL: SIO ChA RX data after ChB reset expected 0x1F, got 0x%02x", sio_rdata);
+            $finish(1);
+        end
+        sio_rd <= 1'b1; @(posedge clk); sio_rd <= 1'b0;
+        sio_wr <= 1'b1; sio_addr <= 3'd4; sio_wdata <= 8'h38; @(posedge clk);
+        sio_wr <= 1'b0; @(posedge clk);
+
         // --- Test 3: PCB186 Hardware DMA1 (DRQ1 synchronized, TC=2, TC IRQ 0x0B) ---
         pcb_wr <= 1'b1;
         pcb_addr <= 8'h36; pcb_wdata <= 16'h0000; @(posedge clk); // Unmask DMA1 IRQ
