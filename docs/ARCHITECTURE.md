@@ -136,3 +136,40 @@ The gateware uses a **Mostly-RTL Nimbus + Hazard3 Control Plane** architecture:
 | Persistent `ER59256` NVRAM & Settings (`PNCF`) | `0x940000 – 0x97FFFF` (`256 KB`) | `0x5F0000 – 0x5FFFFF` (`64 KB`) |
 | Unused / Reserved | `0x980000 – 0xFBFFFF` | `0x600000 – 0x6AFFFF`, `0x6D0000 – 0x7EFFFF` |
 | **`pano_ldr` Settings (Last Sector)** | **`0xFC0000 – 0xFFFFFF` (LOCKED)** | **`0x7F0000 – 0x7FFFFF` (LOCKED)** |
+
+---
+
+## 6. Panologic G1 Architecture (`XC3S1600E-5FGG320C`, Option A)
+
+To fit the complete PanoNimbus feature set inside Spartan-3E's `36 × RAMB16` and `14,752` slices while closing Xilinx ISE 14.7 timing (`0` errors), G1 uses **Option A** (`SYS_ID = 0x504E_0101`):
+
+### 6.1 G1 Clock Domains (`g1_clock_reset.v` + `IDT ICS307M-02LF`)
+- **`osc_clk` (`100.000 MHz`, `U10`):** Drives `u_dcm_sys` (`CLKIN_DIVIDE_BY_2`, `CLKDV_DIV=3.0`).
+- **`clk_100` (`100.000 MHz`):** Single-clock SDR IOB LPDDR PHY (`lpddr_phy_s3e.v`: 3 explicit `FDRE` reset fanout trees + 8 `FDSE` nibble `oe_mux_nib` FFs).
+- **`clk_50` (`50.000 MHz`):** LPDDR controller FSM (`lpddr_ctrl.v`) and `eth_refclk` / fallback pixel clock divider.
+- **`clk_25` net (`16.667 MHz` = `50/3 MHz`, `60.000 ns`):** Single-domain synchronous SoC clock (Hazard3 RV32IC + `Next186` + Nimbus RTL + `lpddr_arbiter` + `isp1760_bridge`). `CLK_DIV3=1` sets exact Bresenham pacing steps (`12/25` = `8.000 MHz` CPU, `3/25` = `2.000 MHz` PCB/PSG).
+- **`clk_24` (`24.000 MHz`, `u_dcm_usb` `12/25`):** `USB2513` hub clock, divided by 2 -> `12.000 MHz` for `ISP1760BE` and `WM8750BL` USB mode (`250fs = 48.000 kHz` exact).
+- **`idt_clk1` (`108.000 MHz`):** `IDT ICS307M-02LF` (`0x31170A`) feeding the 6-stage `nimbus_vga.v` pipeline (`0` LUT levels into BRAM `ADDRB`, sync `1024×8` `nimbus_osd_font` Block ROM) -> `THS8135` VGA DAC (`1280×1024@60`).
+
+### 6.2 G1 BRAM Budget (`36 / 36 RAMB16`, 100%)
+| Block | Size | `RAMB16` |
+| :--- | :--- | ---: |
+| `nimbus_vga` Dual-Port VRAM | `40 KB` (`10240 × 32`) | 20 |
+| `boot_sram` (Stage-1 `boot_g1` + `.data`/`.bss`/stack) | `8 KB` (`2048 × 32`) | 4 |
+| `icache_g1` (LPDDR-XIP `BL=4` CWF wrap) | `4 KB` + tags | 3 |
+| `nimbus_mmu_mem` L1 Cache (`L1_ADDR_BITS=10`) | `4 KB` + tags | 3 |
+| `eth_mac` (`KSZ8721BL` MII, `RX_RING_BITS=1`) | RX/TX rings | 3 |
+| `nimbus_vga` Compact OSD (`OSD_COMPACT=1`) | `80×25` (`2048 × 16`) | 2 |
+| `nimbus_osd_font` (sync Block ROM, lowercase folded) | `1024 × 8` | 1 |
+| **Total** | | **36 / 36** |
+
+### 6.3 G1 32 MB Mobile LPDDR Map (`0x8000_0000 – 0x81FF_FFFF`)
+| Address Range | Size | Purpose |
+| :--- | :--- | :--- |
+| `0x8000_0000 – 0x8017_FFFF` | `1.5 MB` | Nimbus RAM (Banks 0/1/2) |
+| `0x8018_0000 – 0x8018_FFFF` | `64 KB` | Nimbus BIOS ROM (`BIOS_IN_EXT=1`, R/O cached via L1) |
+| `0x8019_0000 – 0x801F_FFFF` | `448 KB` | `ctrl_fw_g1` LPDDR-XIP (`.text`/`.rodata`; `0x801F_F000` `rd_tap` scratch) |
+| `0x8020_0000 – 0x802F_FFFF` | `1 MB` | Floppy Drive A image cache |
+| `0x8030_0000 – 0x803F_FFFF` | `1 MB` | Floppy Drive B image cache |
+| `0x8040_0000 – 0x807F_FFFF` | `4 MB` | TFTP / HTTP / USB staging buffer |
+| `0x8080_0000 – 0x81FF_FFFF` | `24 MB` | SASI RAMDisk (`2×12 MB` LUN 0/1 default or `1×24 MB` LUN 0) |

@@ -94,3 +94,42 @@ make pack-flash
 - **Critical G2 Hardware Notes:**
   - `eth_rst_n` (`R11`) is permanently held HIGH (`1'b1`) in RTL so the `88E1119R` never drops the `125 MHz` `Y13` system clock.
   - `usb_reset` (`C9`) is permanently held LOW (`1'b0`) so the `USB3300` keeps driving `60 MHz` `ulpi_clk`.
+
+---
+
+## 5. Panologic G1 (`XC3S1600E-5FGG320C`, Option A) Bring-Up
+
+### Building & Packing G1 Flash Images
+
+```bash
+make bit-g1 spi-over-jtag-g1 pack-flash-g1
+```
+
+Outputs:
+- `build/panonimbus_g1.bin` (`724,420 B` <= `786,432 B` = `0x0C0000`)
+- `build/spi_over_jtag_g1.bit` (JTAG-to-SPI flash programmer helper)
+- `build/panonimbus_g1_1mb.bin` (`1 MB` stock `M25P80`: bitstream + `PNFW` + `PNCF` + 1 BIOS `v1.32f`)
+- `build/panonimbus_g1_4mb.bin` (`4 MB` upgraded flash: bitstream + `PNFW` + `PNCF` + 3 BIOSes `v1.32f`/`v1.31a`/`v1.40d`)
+
+### G1 Unified SPI Flash Layout
+
+| Region | `1 MB` Stock (`M25P80`) | `4 MB` Upgraded Flash |
+| :--- | :--- | :--- |
+| FPGA Bitstream (compressed `.bin`) | `0x000000–0x0BFFFF` (`<= 768 KB`) | `0x000000–0x0BFFFF` (`<= 768 KB`) |
+| `PNFW` Stage-2 Control FW (FNV-1a verified) | `0x0C0000–0x0CFFFF` (`64 KB`) | `0x0C0000–0x0CFFFF` (`64 KB`) |
+| `PNCF` `ER59256` NVRAM & Settings | `0x0D0000–0x0DFFFF` (`64 KB`) | `0x0D0000–0x0DFFFF` (`64 KB`) |
+| `PNRM` BIOS Pack | `0x0E0000–0x0FFFFF` (1 slot: `v1.32f`) | `0x0E0000–0x11FFFF` (3 slots: `v1.32f`/`v1.31a`/`v1.40d`) |
+| Optional Floppy / SASI Seed Region | — | `0x120000–0x3FFFFF` |
+
+### G1 Flashing & Cabling
+
+1. **Flash via JTAG:** Load `build/spi_over_jtag_g1.bit` over JTAG, then program `build/panonimbus_g1_1mb.bin` (or `panonimbus_g1_4mb.bin`) starting at `0x000000`.
+2. **VGA Video:** Connect a standard VGA monitor (`THS8135` DAC, `1280×1024@60` at `108.000 MHz` from `IDT ICS307M-02LF`).
+3. **Debug / KVM UART (115200 8N1):** Connect a 3.3 V USB-UART adapter to `E1` (TX) / `E2` (RX) / GND. (`baud_div=144` @ `16.667 MHz`, `114,943` baud, `-0.22%`).
+4. **Audio:** 3.5 mm jack (`WM8750BL` in `12.000 MHz` USB mode -> exact `48.000 kHz` 16-bit Philips I2S).
+5. **USB & Ethernet:** `ISP1760BE` + `USB2513` hub for HID/MSC; `KSZ8721BL` 10/100 MII Ethernet (default IP `192.0.2.186`).
+6. **Expected G1 UART boot banner:**
+   - `[G1-BOOT] tap=4 OK -> 0x80190000`
+   - `=== PanoNimbus G1 Control Plane (ID=0x504E0101) ===`
+   - `[LPDDR] boot_g1 calibrated tap=4`
+   - `24 MB` SASI RAMDisk (`2×12 MB` LUN 0/1 default or `1×24 MB` LUN 0 via `~d`), 8087 FPU, and PN 20162 Utility Board ready.

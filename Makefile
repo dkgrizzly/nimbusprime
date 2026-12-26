@@ -196,7 +196,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-PINMISSING -Wno-LITENDIAN -Wno-BLKSEQ -Wno-INITIALDLY \
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
-.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw test-m4-soc test-m4-g2-elab test-m4 test-m5-eth test-m5 test-m6-pack yosys-g2b yosys-g2c ise-g2b ise-g2c bit-g2b bit-g2c pack-flash test-m6 clean
+.PHONY: help check-licenses check-privacy check-media test-smoke-g2 test-cores-lint test-m0 test-m1-unit test-m1-bios-boot test-m1 test-m2-vga-unit test-m2-verilator test-m2 test-m3-unit test-m3-welcome-boot test-m3 ctrl-fw boot-g1-fw ctrl-fw-g1 test-m4-soc test-m4-g2-elab test-m4 test-m5-eth test-m5 test-m6-pack yosys-g2b yosys-g2c ise-g2b ise-g2c bit-g2b bit-g2c yosys-g1 ise-g1 bit-g1 spi-over-jtag-g1 pack-flash pack-flash-g1 test-m12-pack-g1 test-m6 test-m7-unit test-m7-soc test-m7 test-m8-g1-core test-m9-g1-elab test-m10-g1-soc clean
 
 help:
 	@echo "PanoNimbus targets (BOARD=$(BOARD), FPGA_PART=$(FPGA_PART), BIOS_VER=$(BIOS_VER)):"
@@ -474,6 +474,23 @@ spi-over-jtag-g1: $(BUILD_DIR) rtl/boards/g1/spi_over_jtag_g1.v constraints/spi_
 
 test-m6-pack:
 	$(PYTHON) tools/test_m6_pack.py
+
+test-m12-pack-g1: ctrl-fw-g1
+	$(PYTHON) tools/test_m12_pack_g1.py
+
+pack-flash-g1: ctrl-fw-g1
+	$(PYTHON) tools/mk_flash_g1.py --flash-mb 1 \
+		--fw $(BUILD_DIR)/ctrl_fw_g1.bin \
+		--bios v1.32f=$(BUILD_DIR)/nimbus_v132f.rom \
+		$(if $(wildcard $(BUILD_DIR)/panonimbus_g1.bin),--bit $(BUILD_DIR)/panonimbus_g1.bin,) \
+		-o $(BUILD_DIR)/panonimbus_g1_1mb.bin
+	$(PYTHON) tools/mk_flash_g1.py --flash-mb 4 \
+		--fw $(BUILD_DIR)/ctrl_fw_g1.bin \
+		--bios v1.32f=$(BUILD_DIR)/nimbus_v132f.rom \
+		--bios v1.31a=$(BUILD_DIR)/nimbus_v131a.rom \
+		--bios v1.40d=$(BUILD_DIR)/nimbus_v140d.rom \
+		$(if $(wildcard $(BUILD_DIR)/panonimbus_g1.bin),--bit $(BUILD_DIR)/panonimbus_g1.bin,) \
+		-o $(BUILD_DIR)/panonimbus_g1_4mb.bin
 
 pack-flash:
 	$(PYTHON) tools/mk_flash_g2.py --board g2b \

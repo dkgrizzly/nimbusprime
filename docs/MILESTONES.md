@@ -16,6 +16,11 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
 | **M5** | Ethernet Networking (`88E1119R` GMII/MII): TFTP/HTTP Disk & BIOS Loader + `Z80-SIO` Ch B Serial-over-TCP / RM-Net Bridge | **Complete (Sim Verified)** |
 | **M6** | Xilinx ISE 14.7 Timing Closure (`0` Errors on `BOARD=g2b` & `BOARD=g2c`), `pano_ldr` MultiBoot Flash Packaging & Hardware Bring-Up | **Complete (Timing Closed — 0 Errors)** |
 | **M7** | `128 KB` Hazard3 TCM (`PORTB_SHARED_RW=1`), `64 MB` DDR2 SASI RAMDisk, Intel 8087 FPU (`ESC` -> 80-bit IEEE-754) & Clean-Room IBM Mode Utility Board (PN 20162) | **Complete (Sim Verified & Timing Closed — 0 Errors)** |
+| **M8** | G1 Option A Low-BRAM Core Modes (`BIOS_IN_EXT=1`, `L1=4 KB`, `OSD_COMPACT=80×25`, `MCLK_USB_12M=1`) | **Complete (Sim Verified)** |
+| **M9** | G1 Board Support RTL & Unified Single-Clock SoC (`lpddr_ctrl`, `lpddr_phy_s3e`, `isp1760_bridge`, `icache_g1`, `lpddr_arbiter`, `panonimbus_g1_soc`) | **Complete (Elab Verified)** |
+| **M10** | G1 Stage-1 `boot_g1` (`728 B`), LPDDR-XIP `ctrl_fw_g1`, `ISP1760` USB Driver & Full G1 Verilator SoC Sim | **Complete (Sim Verified)** |
+| **M11** | G1 Xilinx ISE 14.7 Timing Closure (`0` Errors on `XC3S1600E-5FGG320C`: `108 MHz` VGA, `100/50 MHz` LPDDR, `16.667 MHz` SoC) | **Complete (Timing Closed — 0 Errors)** |
+| **M12** | G1 Unified `1 MB`/`4 MB` SPI Flash Packager (`mk_flash_g1.py`), Bounds Tests, Full Documentation & Regression | **Complete (Verified)** |
 
 ---
 
@@ -61,3 +66,14 @@ All milestones follow a **sim-first** methodology: verified in Icarus Verilog, V
   - Verilator/Icarus: `make test-m7-unit test-m7-soc` plus full regression (`test-m0`, `test-m1-unit`, `test-m2-vga-unit`, `test-m3-unit`, `test-m4-g2-elab`, `test-m4-soc`, `test-m5-eth`, `test-m6-pack`).
   - **G2 Rev B (`XC6SLX150-2FGG484`):** `Timing errors: 0, Score: 0` (`clk_50 +0.397 ns`, `clk_25 +0.270 ns`, `clk_108 +0.323 ns`, `clk_100 +0.678 ns`, `clk_125 +0.918 ns`, `eth_rxc +1.039 ns`, `USB_ULPI_IN +0.629 ns`, `23,179` LUTs, `10,080` FFs, `142` `RAMB16BWER`, `1` `DSP48A1`, `12/16` `BUFG`, `.bin` `3,579,422 B`).
   - **G2 Rev C (`XC6SLX100-3FGG484`):** `Timing errors: 0, Score: 0` (`clk_50 +0.165 ns`, `clk_25 +3.490 ns`, `clk_108 +0.174 ns`, `clk_100 +0.513 ns`, `clk_125 +0.426 ns`, `eth_rxc +1.458 ns`, `USB_ULPI_IN +0.014 ns`, `23,122` LUTs, `9,922` FFs, `142` `RAMB16BWER`, `1` `DSP48A1`, `12/16` `BUFG`, `.bin` `2,893,156 B`).
+
+### M8–M12 — Panologic G1 Option A Port (`XC3S1600E-5FGG320C`)
+- **M8 (`1421382`):** Parameterized low-BRAM Option A modes preserving G2 defaults (`BIOS_IN_EXT=1`, `L1_ADDR_BITS=10`, `OSD_COMPACT=1`, `MCLK_USB_12M=1`). Verified via `test-m8-g1-core`.
+- **M9 (`439d8dd`):** Ported `lpddr_ctrl.v`, `lpddr_phy_s3e.v`, `g1_clock_reset.v`, `spi_over_jtag_g1.v`; added 0-BRAM `isp1760_bridge.v`, `4 KB` `icache_g1.v`, `lpddr_arbiter.v`, `panonimbus_g1_soc.v`, `panonimbus_g1_top.v`, and fixed `eth_mac.v` `RX_RING_BITS=1` init loop. Verified via `test-m9-g1-elab`.
+- **M10 (`d57cff7`):** Implemented `boot_g1` (`728 B` in `8 KB` `boot_sram`: LPDDR `rd_tap` calibration + `PNFW` FNV-1a loader + `fence.i`), `ctrl_fw_g1` (`30,384 B` LPDDR-XIP @ `0x8019_0000`), and `usb_isp1760_g1.c`. Verified end-to-end in `test-m10-g1-soc` (`idt=0x31170A`, `WM8750` `R8=1`, `ISP1760`, 8087 FPU, PN 20162, `24 MB` SASI RAMDisk, MII ARP/ICMP/HTTP).
+- **M11 (`fd43a1c`):** Closed Xilinx ISE 14.7 timing (`Timing errors: 0, Score: 0`) on `XC3S1600E-5FGG320C` via:
+  - `lpddr_phy_s3e.v`: 3 explicit `clk_100` `FDRE` reset fanout trees + 8 explicit `FDSE` nibble `oe_mux_nib` FFs.
+  - `nimbus_osd_font.v` + `nimbus_vga.v`: 1-cycle synchronous `1024×8` Block ROM font (`1` `RAMB16`, lowercase pre-folded) + 6-stage `108.000 MHz` scanout pipeline (`0` LUT levels into BRAM `ADDRB`).
+  - G1 `DCM_SP` `CLKDV_DIV=3.0` (`16.667 MHz` single-domain SoC, exact `12/25` `8.000 MHz` and `3/25` `2.000 MHz` Bresenham steps in `nimbus_core.v`/`nimbus_machine.v`), UART `baud_div=144`, I2C `div=41`.
+  - **G1 Option A Measured Results (`XC3S1600E-5FGG320C`):** `NGDBUILD 0 errors / 0 warnings`, **`Timing errors: 0, Score: 0`** (`TS_idt_clk1 +0.027 ns`, `clk_100 +1.029 ns`, `clk_50 +6.502 ns`, `clk_25/16.67M +1.778 ns`, `clk_24 +12.044 ns`, `eth_rxc +31.847 ns`, `eth_txc +28.208 ns`, hold `0` err), `8,737` FFs (`29%`), `22,193` LUT4s (`75%`), `13,402` occupied slices (`90%`, `0%` unrelated), `36/36` `RAMB16` (`100%`), `175/250` IOBs (`70%`), `5` `ODDR2`, `8/24` `BUFGMUX`, `2/8` `DCM`, `1/36` `MULT18X18SIO`, `.bin` **`724,420 B`** (`62,012 B` spare below `0x0C0000`).
+- **M12:** Added `tools/mk_flash_g1.py` (`--flash-mb 1` / `4`), `tools/test_m12_pack_g1.py`, `pack-flash-g1` / `test-m12-pack-g1` targets, full G1/G2 documentation, and final regression.
