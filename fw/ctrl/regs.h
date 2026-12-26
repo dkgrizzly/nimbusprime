@@ -258,6 +258,7 @@ void     usb_host_init_and_scan(void);
 void     usb_host_poll(void);
 int      usb_msc_read_sector(uint32_t lba, uint8_t *dst512);
 
+uint8_t  hid_usage_to_xt(uint8_t usage);
 void     kvm_osd_init(void);
 void     kvm_osd_redraw(void);
 void     kvm_osd_poll(void);

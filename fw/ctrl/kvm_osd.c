@@ -3,7 +3,26 @@
 
 #include "regs.h"
 
-static uint8_t g_uart_esc = 0u;
+/* PanoMac-compatible framed binary UART KVM protocol (7 bytes: 0xA5,type,d0..d3,chk) */
+#define UART_KVM_SYNC       0xA5u
+#define UART_KVM_PKT_ABS    0x01u
+#define UART_KVM_PKT_REL    0x02u
+#define UART_KVM_PKT_KEY    0x03u
+#define UART_KVM_PKT_CTRL   0x04u
+#define UART_KVM_CTRL_REL   0x00u
+#define UART_KVM_CTRL_PWR   0x01u
+#define UART_KVM_CTRL_CMDOP 0x02u
+
+#define KVM_HELD_MAX        12u
+
+static uint8_t  g_uart_esc = 0u;
+static uint8_t  g_kvm_buf[7];
+static uint8_t  g_kvm_pos = 0u;
+static uint8_t  g_kvm_held[KVM_HELD_MAX];
+static uint8_t  g_kvm_held_cnt = 0u;
+static uint8_t  g_kvm_abs_valid = 0u;
+static int16_t  g_kvm_last_nx = 0;
+static int16_t  g_kvm_last_ny = 0;
 
 static void osd_put_cell(uint32_t row, uint32_t col, char ch, uint8_t attr)
 {
@@ -115,13 +134,181 @@ static uint8_t ascii_to_xt(uint8_t c)
     return 0u;
 }
 
-void kvm_osd_poll(void)
+/* Shared USB HID Usage -> RM Nimbus XT Set-1 Scancode lookup */
+uint8_t hid_usage_to_xt(uint8_t usage)
 {
-    int ch = uart_getc_nb();
-    if (ch < 0)
-        return;
+    static const uint8_t lut_main[58] = {
+        0,0,0,0,
+        0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31, /* A-N */
+        0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C,           /* O-Z */
+        0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,                     /* 1-0 */
+        0x1C,0x01,0x0E,0x0F,0x39,0x0C,0x0D,0x1A,0x1B,0x2B,                     /* Enter..BS */
+        0x2B,0x27,0x28,0x29,0x33,0x34,0x35,0x3A                                /* ;'..Caps */
+    };
+    if (usage < 58u)
+        return lut_main[usage];
+    if (usage >= 0x3Au && usage <= 0x43u)
+        return (uint8_t)(0x3Bu + (usage - 0x3Au)); /* F1-F10 */
+    switch (usage) {
+        case 0x49u: return 0x52u; /* Insert */
+        case 0x4Au: return 0x47u; /* Home */
+        case 0x4Bu: return 0x49u; /* PageUp */
+        case 0x4Cu: return 0x53u; /* Delete */
+        case 0x4Du: return 0x4Fu; /* End */
+        case 0x4Eu: return 0x51u; /* PageDown */
+        case 0x4Fu: return 0x4Du; /* ArrowRight */
+        case 0x50u: return 0x4Bu; /* ArrowLeft */
+        case 0x51u: return 0x50u; /* ArrowDown */
+        case 0x52u: return 0x48u; /* ArrowUp */
+        case 0x53u: return 0x45u; /* NumLock */
+        case 0x54u: return 0x35u; /* NumpadDivide */
+        case 0x55u: return 0x37u; /* NumpadMultiply */
+        case 0x56u: return 0x4Au; /* NumpadSubtract */
+        case 0x57u: return 0x4Eu; /* NumpadAdd */
+        case 0x58u: return 0x1Cu; /* NumpadEnter */
+        case 0x59u: return 0x4Fu; /* Numpad1 */
+        case 0x5Au: return 0x50u; /* Numpad2 */
+        case 0x5Bu: return 0x51u; /* Numpad3 */
+        case 0x5Cu: return 0x4Bu; /* Numpad4 */
+        case 0x5Du: return 0x4Cu; /* Numpad5 */
+        case 0x5Eu: return 0x4Du; /* Numpad6 */
+        case 0x5Fu: return 0x47u; /* Numpad7 */
+        case 0x60u: return 0x48u; /* Numpad8 */
+        case 0x61u: return 0x49u; /* Numpad9 */
+        case 0x62u: return 0x52u; /* Numpad0 */
+        case 0x63u: return 0x53u; /* NumpadDecimal */
+        case 0xE0u:
+        case 0xE4u: return 0x1Du; /* LCtrl / RCtrl */
+        case 0xE1u: return 0x2Au; /* LShift */
+        case 0xE5u: return 0x36u; /* RShift */
+        case 0xE2u:
+        case 0xE6u:
+        case 0xE3u:
+        case 0xE7u: return 0x38u; /* Alt / Meta */
+        default:    return 0u;
+    }
+}
 
-    uint8_t c = (uint8_t)ch;
+static void kvm_held_add(uint8_t xt)
+{
+    for (uint8_t i = 0u; i < g_kvm_held_cnt; ++i) {
+        if (g_kvm_held[i] == xt)
+            return;
+    }
+    if (g_kvm_held_cnt < KVM_HELD_MAX)
+        g_kvm_held[g_kvm_held_cnt++] = xt;
+}
+
+static void kvm_held_remove(uint8_t xt)
+{
+    for (uint8_t i = 0u; i < g_kvm_held_cnt; ++i) {
+        if (g_kvm_held[i] == xt) {
+            for (uint8_t j = i; (uint8_t)(j + 1u) < g_kvm_held_cnt; ++j)
+                g_kvm_held[j] = g_kvm_held[j + 1u];
+            --g_kvm_held_cnt;
+            return;
+        }
+    }
+}
+
+static void kvm_emit_mouse(int8_t dx, int8_t dy, uint8_t btn)
+{
+    NMB_MOUSE_INJ = (((uint32_t)(btn & 7u)) << 16)
+                  | (((uint32_t)(uint8_t)dy) << 8)
+                  | (uint32_t)(uint8_t)dx;
+}
+
+static void kvm_release_all(void)
+{
+    for (uint8_t i = 0u; i < g_kvm_held_cnt; ++i)
+        NMB_KBD_PUSH = (uint32_t)(g_kvm_held[i] | 0x80u);
+    g_kvm_held_cnt = 0u;
+    g_kvm_abs_valid = 0u;
+    NMB_MOUSE_INJ = 0u;
+}
+
+static void kvm_dispatch_packet(const uint8_t pkt[7])
+{
+    uint8_t type = pkt[1];
+    uint8_t d0   = pkt[2];
+    uint8_t d1   = pkt[3];
+    uint8_t d2   = pkt[4];
+    uint8_t d3   = pkt[5];
+
+    if (type == UART_KVM_PKT_ABS) {
+        uint16_t x   = (uint16_t)(((uint16_t)d0 << 8) | d1);
+        uint16_t y   = (uint16_t)(((uint16_t)(d2 & 0x7Fu) << 8) | d3);
+        uint8_t  btn = (uint8_t)((d2 >> 7) & 1u);
+        int16_t  nx  = (int16_t)(x >> 1);
+        int16_t  ny  = (int16_t)((y >= 12u ? (uint16_t)(y - 12u) : 0u) >> 2);
+        if (nx > 639) nx = 639;
+        if (ny > 249) ny = 249;
+        if (!g_kvm_abs_valid) {
+            g_kvm_last_nx = nx;
+            g_kvm_last_ny = ny;
+            g_kvm_abs_valid = 1u;
+            kvm_emit_mouse(0, 0, btn);
+            return;
+        }
+        int32_t dx = (int32_t)nx - (int32_t)g_kvm_last_nx;
+        int32_t dy = (int32_t)ny - (int32_t)g_kvm_last_ny;
+        g_kvm_last_nx = nx;
+        g_kvm_last_ny = ny;
+        if (dx == 0 && dy == 0) {
+            kvm_emit_mouse(0, 0, btn);
+            return;
+        }
+        while (dx != 0 || dy != 0) {
+            int8_t cx = (dx > 127) ? 127 : (dx < -127) ? -127 : (int8_t)dx;
+            int8_t cy = (dy > 127) ? 127 : (dy < -127) ? -127 : (int8_t)dy;
+            kvm_emit_mouse(cx, cy, btn);
+            dx -= cx;
+            dy -= cy;
+        }
+        return;
+    }
+
+    if (type == UART_KVM_PKT_REL) {
+        kvm_emit_mouse((int8_t)d0, (int8_t)d1, (uint8_t)(d2 & 7u));
+        return;
+    }
+
+    if (type == UART_KVM_PKT_KEY) {
+        uint8_t usage = d0;
+        uint8_t down  = (uint8_t)(d1 & 1u);
+        if (usage == 0x45u) {
+            if (down) {
+                g_pn.osd_visible ^= 1u;
+                nmb_apply_ctrl();
+                kvm_osd_redraw();
+            }
+            return;
+        }
+        uint8_t xt = hid_usage_to_xt(usage);
+        if (!xt)
+            return;
+        if (down) {
+            kvm_held_add(xt);
+            NMB_KBD_PUSH = xt;
+        } else {
+            kvm_held_remove(xt);
+            NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
+        }
+        return;
+    }
+
+    if (type == UART_KVM_PKT_CTRL) {
+        if (d0 == UART_KVM_CTRL_REL) {
+            kvm_release_all();
+        } else if (d0 == UART_KVM_CTRL_PWR) {
+            nmb_reset_pulse();
+            uart_puts("[KVM] Reset\n");
+        }
+    }
+}
+
+static void kvm_handle_ascii(uint8_t c)
+{
     if (!g_uart_esc) {
         if (c == '~') {
             g_uart_esc = 1u;
@@ -184,5 +371,56 @@ void kvm_osd_poll(void)
         uart_puts(" BIOS=");
         uart_putc((char)('0' + g_pn.bios_slot));
         uart_puts("\n");
+    }
+}
+
+void kvm_osd_poll(void)
+{
+    for (uint8_t n = 0u; n < 64u; ++n) {
+        int ch = uart_getc_nb();
+        if (ch < 0)
+            break;
+        uint8_t b = (uint8_t)ch;
+
+        if (g_kvm_pos == 0u) {
+            if (b == UART_KVM_SYNC) {
+                g_kvm_buf[0] = b;
+                g_kvm_pos = 1u;
+            } else {
+                kvm_handle_ascii(b);
+            }
+            continue;
+        }
+
+        g_kvm_buf[g_kvm_pos++] = b;
+        if (g_kvm_pos < 7u)
+            continue;
+
+        uint8_t chk = (uint8_t)(g_kvm_buf[1] ^ g_kvm_buf[2] ^
+                                g_kvm_buf[3] ^ g_kvm_buf[4] ^ g_kvm_buf[5]);
+        if (chk == g_kvm_buf[6] &&
+            g_kvm_buf[1] >= UART_KVM_PKT_ABS &&
+            g_kvm_buf[1] <= UART_KVM_PKT_CTRL) {
+            g_kvm_pos = 0u;
+            kvm_dispatch_packet(g_kvm_buf);
+            continue;
+        }
+
+        /* Bad checksum or unknown type: resync to the next 0xA5 in buffered bytes */
+        uint8_t shift = 7u;
+        for (uint8_t i = 1u; i < 7u; ++i) {
+            if (g_kvm_buf[i] == UART_KVM_SYNC) {
+                shift = i;
+                break;
+            }
+        }
+        if (shift < 7u) {
+            uint8_t rem = (uint8_t)(7u - shift);
+            for (uint8_t i = 0u; i < rem; ++i)
+                g_kvm_buf[i] = g_kvm_buf[i + shift];
+            g_kvm_pos = rem;
+        } else {
+            g_kvm_pos = 0u;
+        }
     }
 }

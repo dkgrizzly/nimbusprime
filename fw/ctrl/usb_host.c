@@ -456,23 +456,6 @@ void usb_host_init_and_scan(void)
     }
 }
 
-/* USB HID Usage -> RM Nimbus XT Set-1 Scancode lookup (letters, digits, control keys) */
-static uint8_t hid_to_xt(uint8_t usage)
-{
-    static const uint8_t lut[58] = {
-        0,0,0,0,
-        0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31, /* A-N */
-        0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C,           /* O-Z */
-        0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,                     /* 1-0 */
-        0x1C,0x01,0x0E,0x0F,0x39,0x0C,0x0D,0x1A,0x1B,0x2B,                     /* Enter..BS */
-        0x2B,0x27,0x28,0x29,0x33,0x34,0x35,0x3A                                /* ;'..Caps */
-    };
-    if (usage < 58u)
-        return lut[usage];
-    if (usage >= 0x3Au && usage <= 0x43u) return (uint8_t)(0x3Bu + (usage - 0x3Au)); /* F1-F10 */
-    return 0u;
-}
-
 void usb_host_poll(void)
 {
     if (!g_pn.usb_kbd_ok)
@@ -507,7 +490,7 @@ void usb_host_poll(void)
             int seen = 0;
             for (int j = 0; j < 6; ++j) if (g_prev_keys[j] == rep[i]) seen = 1;
             if (!seen) {
-                uint8_t xt = hid_to_xt(rep[i]);
+                uint8_t xt = hid_usage_to_xt(rep[i]);
                 if (xt) NMB_KBD_PUSH = xt;
             }
         }
@@ -517,7 +500,7 @@ void usb_host_poll(void)
             int still = 0;
             for (int i = 2; i < 8; ++i) if (rep[i] == g_prev_keys[j]) still = 1;
             if (!still) {
-                uint8_t xt = hid_to_xt(g_prev_keys[j]);
+                uint8_t xt = hid_usage_to_xt(g_prev_keys[j]);
                 if (xt) NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
             }
         }
