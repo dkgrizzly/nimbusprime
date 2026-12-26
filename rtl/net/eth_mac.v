@@ -290,9 +290,10 @@ module eth_mac #(
                                            (rx_wr_ptr_sys[RX_RING_BITS-1:0] == rx_rd_ptr_sys[RX_RING_BITS-1:0]);
 
     reg [10:0] rx_slot_len [0:RX_SLOTS-1];
+    integer rx_i;
     initial begin
-        rx_slot_len[0] = 11'd0; rx_slot_len[1] = 11'd0;
-        rx_slot_len[2] = 11'd0; rx_slot_len[3] = 11'd0;
+        for (rx_i = 0; rx_i < RX_SLOTS; rx_i = rx_i + 1)
+            rx_slot_len[rx_i] = 11'd0;
     end
 
     // RX MII / GMII Engine (rx_clk)

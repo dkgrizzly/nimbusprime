@@ -128,6 +128,33 @@ SOC_SRCS := \
 	rtl/soc/nimbus_ahb_bridge.v \
 	rtl/soc/panonimbus_soc.v
 
+G1_SOC_SRCS := \
+	$(HAZARD3_SRCS) \
+	$(NIMBUS_M3_SRCS) \
+	rtl/mem/boot_sram.v \
+	rtl/mem/spi_master.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_8b.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/periph/idt_i2c_ctrl.v \
+	rtl/periph/timer_irq.v \
+	rtl/periph/uart_dbg.v \
+	rtl/usb/isp1760_bridge.v \
+	rtl/boards/g1/icache_g1.v \
+	rtl/boards/g1/lpddr_arbiter.v \
+	rtl/soc/nimbus_ahb_bridge.v \
+	rtl/soc/panonimbus_g1_soc.v
+
+G1_TOP_SRCS := \
+	$(G1_SOC_SRCS) \
+	rtl/mem/lpddr_phy_s3e.v \
+	rtl/mem/lpddr_ctrl.v \
+	rtl/boards/g1/g1_clock_reset.v \
+	rtl/boards/g1/panonimbus_g1_top.v
+
 G2_BOARD_SRCS  := \
 	rtl/boards/g2/g2_clock_reset.v \
 	rtl/boards/g2/g2_video_clkgen.v \
@@ -305,6 +332,11 @@ test-m8-g1-core: $(BUILD_DIR)
 		rtl/nimbus/nimbus_ay8910.v \
 		sim/tb/tb_nimbus_m8_g1_core.v
 	$(VVP) $(BUILD_DIR)/tb_nimbus_m8_g1_core.vvp
+
+test-m9-g1-elab:
+	$(VERILATOR) --lint-only --no-timing -DSIMULATION $(VERILATOR_WARNS) -Wno-STMTDLY -Wno-MULTIDRIVEN \
+		$(HAZARD3_INC) --top-module panonimbus_g1_top $(G1_TOP_SRCS)
+	@echo "PASS: panonimbus_g1_top (G1 XC3S1600E-5FGG320C) elaborated cleanly!"
 
 G2_SYNTH_SRCS := \
 	$(SOC_SRCS) \
