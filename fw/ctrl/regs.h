@@ -206,9 +206,9 @@ typedef struct {
     uint8_t  mac[6];
     uint8_t  ip[4];
     uint8_t  eth_link;
-    char     drv_a_name[24];
-    char     drv_b_name[24];
-    char     sasi_name[24];
+    char     drv_a_name[64];
+    char     drv_b_name[64];
+    char     sasi_name[64];
     char     status_msg[48];
 } pn_state_t;
 

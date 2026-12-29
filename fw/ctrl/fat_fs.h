@@ -19,11 +19,14 @@ typedef struct {
 
 typedef void (*fat_progress_fn)(uint32_t done, uint32_t total);
 
+#define FAT_MAX_NAME 64u
+
 typedef struct {
-    char     name[13];   /* 8.3 uppercase null-terminated name */
-    uint8_t  attr;       /* 0x10 = directory */
-    uint32_t first_clus; /* Starting cluster */
-    uint32_t size;       /* File size in bytes (0 for dirs) */
+    char     name[FAT_MAX_NAME]; /* Display name: VFAT LFN if present, else 8.3 */
+    char     sfn[13];            /* Canonical 8.3 short name (always populated) */
+    uint8_t  attr;               /* 0x10 = directory */
+    uint32_t first_clus;         /* Starting cluster */
+    uint32_t size;               /* File size in bytes (0 for dirs) */
 } fat_dirent_t;
 
 typedef struct {

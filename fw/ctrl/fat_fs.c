@@ -262,15 +262,124 @@ static int fat_name_eq11(const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
-static int fat_str_cmp(const char *a, const char *b)
+static int fat_str_icmp(const char *a, const char *b)
 {
-    for (int i = 0; i < 13; ++i) {
-        if (a[i] != b[i])
-            return (int)(uint8_t)a[i] - (int)(uint8_t)b[i];
-        if (a[i] == '\0')
+    for (uint32_t i = 0u; i < FAT_MAX_NAME; ++i) {
+        uint8_t ca = (uint8_t)a[i];
+        uint8_t cb = (uint8_t)b[i];
+        if (ca >= 'a' && ca <= 'z') ca = (uint8_t)(ca - 32u);
+        if (cb >= 'a' && cb <= 'z') cb = (uint8_t)(cb - 32u);
+        if (ca != cb)
+            return (int)ca - (int)cb;
+        if (ca == 0u)
             return 0;
     }
     return 0;
+}
+
+static uint8_t fat_lfn_checksum(const uint8_t sfn11[11])
+{
+    uint8_t sum = 0u;
+    for (int i = 0; i < 11; ++i)
+        sum = (uint8_t)(((sum & 1u) ? 0x80u : 0u) + (sum >> 1) + sfn11[i]);
+    return sum;
+}
+
+static int fat_valid_lfn_char(char c)
+{
+    uint8_t u = (uint8_t)c;
+    if (u < 0x20u || u > 0x7Eu)
+        return 0;
+    switch (c) {
+        case '\\': case '/': case ':': case '*': case '?':
+        case '"':  case '<': case '>': case '|':
+            return 0;
+        default:
+            return 1;
+    }
+}
+
+static int fat_valid_lfn(const char *name)
+{
+    if (!name || !name[0])
+        return 0;
+    uint32_t len = 0u;
+    while (name[len] != '\0') {
+        if (len >= FAT_MAX_NAME - 1u || !fat_valid_lfn_char(name[len]))
+            return 0;
+        ++len;
+    }
+    if (len == 1u && name[0] == '.')
+        return 0;
+    if (len == 2u && name[0] == '.' && name[1] == '.')
+        return 0;
+    if (name[len - 1u] == ' ' || name[len - 1u] == '.')
+        return 0;
+    return 1;
+}
+
+static int fat_needs_lfn(const char *name, uint8_t out11[11])
+{
+    if (fat_format_name_83(name, out11) != 0)
+        return 1;
+    for (uint32_t i = 0u; name[i] != '\0'; ++i) {
+        if (name[i] >= 'a' && name[i] <= 'z')
+            return 1;
+    }
+    return 0;
+}
+
+static const uint8_t k_lfn_offsets[13] = {
+    1u, 3u, 5u, 7u, 9u, 14u, 16u, 18u, 20u, 22u, 24u, 28u, 30u
+};
+
+static void fat_lfn_extract_slice(const uint8_t *d, char lfn_buf[260], uint8_t seq)
+{
+    if (seq < 1u || seq > 20u)
+        return;
+    uint32_t base = (uint32_t)(seq - 1u) * 13u;
+    for (uint32_t i = 0u; i < 13u; ++i) {
+        uint16_t wc = fat_rd16(d + k_lfn_offsets[i]);
+        if (wc == 0x0000u || wc == 0xFFFFu) {
+            lfn_buf[base + i] = '\0';
+            break;
+        }
+        lfn_buf[base + i] = (wc >= 0x20u && wc <= 0x7Eu) ? (char)wc : '_';
+    }
+}
+
+static void fat_lfn_fill_entry(uint8_t d[32], uint8_t ord, uint8_t cksum,
+                               const char *name, uint32_t len, uint8_t seq)
+{
+    fat_zero(d, 32u);
+    d[0]  = ord;
+    d[11] = 0x0Fu;
+    d[12] = 0u;
+    d[13] = cksum;
+    d[26] = 0u;
+    d[27] = 0u;
+    uint32_t base = (uint32_t)(seq - 1u) * 13u;
+    for (uint32_t i = 0u; i < 13u; ++i) {
+        uint32_t idx = base + i;
+        uint16_t wc;
+        if (idx < len)
+            wc = (uint16_t)(uint8_t)name[idx];
+        else if (idx == len)
+            wc = 0x0000u;
+        else
+            wc = 0xFFFFu;
+        fat_wr16(d + k_lfn_offsets[i], wc);
+    }
+}
+
+static void fat_copy_name(char *dst, const char *src, uint32_t cap)
+{
+    uint32_t i = 0u;
+    while (src[i] != '\0' && i + 1u < cap) {
+        dst[i] = src[i];
+        ++i;
+    }
+    dst[i] = '\0';
 }
 
 static void fat_sort_entries(fat_dirent_t *arr, uint16_t count)
@@ -284,7 +393,7 @@ static void fat_sort_entries(fat_dirent_t *arr, uint16_t count)
             int swap = 0;
             if (kdir && !jdir)
                 swap = 1;
-            else if (kdir == jdir && fat_str_cmp(key.name, arr[j].name) < 0)
+            else if (kdir == jdir && fat_str_icmp(key.name, arr[j].name) < 0)
                 swap = 1;
             if (!swap)
                 break;
@@ -360,70 +469,171 @@ int fat_mount_dev(fat_vol_t *vol, fat_dev_t dev, const fat_blkdev_t *io)
     return 0;
 }
 
-int fat_list_dir(const fat_vol_t *vol, uint32_t dir_clus, fat_dirent_t *out, uint16_t max_entries)
+typedef struct {
+    char     lfn_buf[261];
+    uint32_t lfn_lbas[20];
+    uint32_t lfn_offs[20];
+    uint8_t  lfn_cnt;
+    uint8_t  lfn_active;
+    uint8_t  lfn_expect;
+    uint8_t  lfn_cksum;
+} fat_lfn_state_t;
+
+static void fat_lfn_reset(fat_lfn_state_t *st)
 {
-    if (!vol || !vol->valid || !out || max_entries == 0u)
-        return -1;
+    st->lfn_cnt    = 0u;
+    st->lfn_active = 0u;
+    st->lfn_expect = 0u;
+    st->lfn_cksum  = 0u;
+}
 
-    uint16_t count = 0u;
-    uint8_t  sec[512];
-    uint32_t done = 0u;
+static void fat_lfn_feed(fat_lfn_state_t *st, const uint8_t *d, uint32_t lba, uint32_t off)
+{
+    uint8_t ord = d[0];
+    uint8_t seq = ord & 0x3Fu;
+    if ((ord & 0x40u) != 0u) {
+        fat_lfn_reset(st);
+        if (seq >= 1u && seq <= 20u) {
+            fat_zero((uint8_t *)st->lfn_buf, sizeof(st->lfn_buf));
+            st->lfn_active  = 1u;
+            st->lfn_cksum   = d[13];
+            st->lfn_expect  = (uint8_t)(seq - 1u);
+            st->lfn_lbas[0] = lba;
+            st->lfn_offs[0] = off;
+            st->lfn_cnt     = 1u;
+            fat_lfn_extract_slice(d, st->lfn_buf, seq);
+        }
+    } else if (st->lfn_active && seq == st->lfn_expect && d[13] == st->lfn_cksum && st->lfn_cnt < 20u) {
+        st->lfn_lbas[st->lfn_cnt] = lba;
+        st->lfn_offs[st->lfn_cnt] = off;
+        st->lfn_cnt++;
+        st->lfn_expect = (uint8_t)(seq - 1u);
+        fat_lfn_extract_slice(d, st->lfn_buf, seq);
+    } else {
+        fat_lfn_reset(st);
+    }
+}
 
+static void fat_populate_dirent(fat_dirent_t *ent, const uint8_t *d, const fat_lfn_state_t *st)
+{
+    fat_fmt_83(d, ent->sfn);
+    if (st->lfn_active && st->lfn_expect == 0u &&
+        fat_lfn_checksum(d) == st->lfn_cksum && st->lfn_buf[0] != '\0') {
+        fat_copy_name(ent->name, st->lfn_buf, FAT_MAX_NAME);
+    } else {
+        fat_copy_name(ent->name, ent->sfn, FAT_MAX_NAME);
+    }
+    ent->attr       = d[11];
+    ent->first_clus = ((uint32_t)fat_rd16(d + 20) << 16) | fat_rd16(d + 26);
+    ent->size       = (d[11] & 0x10u) ? 0u : fat_rd32(d + 28);
+}
+
+static int fat_sfn_exists(const fat_vol_t *vol, uint32_t dir_clus, const uint8_t n11[11])
+{
+    uint8_t sec[512];
     if (dir_clus == 0u && !vol->is_fat32) {
-        for (uint32_t s = 0u; s < vol->root_secs && !done && count < max_entries; ++s) {
+        for (uint32_t s = 0u; s < vol->root_secs; ++s) {
             if (fat_read_sec(vol, vol->root_lba + s, sec) != 0)
-                return -1;
-            for (uint32_t e = 0u; e < 16u && count < max_entries; ++e) {
+                return 0;
+            for (uint32_t e = 0u; e < 16u; ++e) {
                 const uint8_t *d = sec + e * 32u;
-                if (d[0] == 0x00u) { done = 1u; break; }
+                if (d[0] == 0x00u) return 0;
                 if (d[0] == 0xE5u || (d[11] & 0x08u) || d[11] == 0x0Fu) continue;
-                if (d[0] == '.' && (d[1] == ' ' || d[1] == '.')) continue;
-                fat_fmt_83(d, out[count].name);
-                out[count].attr       = d[11];
-                out[count].first_clus = ((uint32_t)fat_rd16(d + 20) << 16) | fat_rd16(d + 26);
-                out[count].size       = (d[11] & 0x10u) ? 0u : fat_rd32(d + 28);
-                count++;
+                if (fat_name_eq11(d, n11)) return 1;
             }
         }
-    } else {
-        uint32_t c = (dir_clus == 0u) ? vol->root_clus : dir_clus;
-        uint32_t eoc = fat_eoc_min(vol);
-        uint32_t guard = 0u;
-        while (!done && count < max_entries && c >= 2u && c < eoc && guard < 128u) {
-            uint32_t base = fat_clus_to_lba(vol, c);
-            for (uint32_t s = 0u; s < vol->spc && !done && count < max_entries; ++s) {
-                if (fat_read_sec(vol, base + s, sec) != 0)
-                    return -1;
-                for (uint32_t e = 0u; e < 16u && count < max_entries; ++e) {
-                    const uint8_t *d = sec + e * 32u;
-                    if (d[0] == 0x00u) { done = 1u; break; }
-                    if (d[0] == 0xE5u || (d[11] & 0x08u) || d[11] == 0x0Fu) continue;
-                    if (d[0] == '.' && (d[1] == ' ' || d[1] == '.')) continue;
-                    fat_fmt_83(d, out[count].name);
-                    out[count].attr       = d[11];
-                    out[count].first_clus = ((uint32_t)fat_rd16(d + 20) << 16) | fat_rd16(d + 26);
-                    out[count].size       = (d[11] & 0x10u) ? 0u : fat_rd32(d + 28);
-                    count++;
-                }
+        return 0;
+    }
+
+    uint32_t c = (dir_clus == 0u) ? vol->root_clus : dir_clus;
+    uint32_t eoc = fat_eoc_min(vol);
+    uint32_t guard = 0u;
+    while (c >= 2u && c < eoc && guard < 256u) {
+        uint32_t base = fat_clus_to_lba(vol, c);
+        for (uint32_t s = 0u; s < vol->spc; ++s) {
+            if (fat_read_sec(vol, base + s, sec) != 0)
+                return 0;
+            for (uint32_t e = 0u; e < 16u; ++e) {
+                const uint8_t *d = sec + e * 32u;
+                if (d[0] == 0x00u) return 0;
+                if (d[0] == 0xE5u || (d[11] & 0x08u) || d[11] == 0x0Fu) continue;
+                if (fat_name_eq11(d, n11)) return 1;
             }
-            if (!done && count < max_entries)
-                c = fat_get_entry(vol, c);
-            ++guard;
+        }
+        c = fat_get_entry(vol, c);
+        ++guard;
+    }
+    return 0;
+}
+
+static int fat_gen_short_name(const fat_vol_t *vol, uint32_t dir_clus,
+                              const char *lfn, uint8_t out11[11])
+{
+    uint8_t base8[8];
+    uint8_t ext3[3];
+    for (int i = 0; i < 8; ++i) base8[i] = ' ';
+    for (int i = 0; i < 3; ++i) ext3[i] = ' ';
+
+    int last_dot = -1;
+    for (int i = 0; lfn[i] != '\0'; ++i) {
+        if (lfn[i] == '.')
+            last_dot = i;
+    }
+    int base_end = (last_dot > 0) ? last_dot : 1024;
+    int bi = 0;
+    for (int i = 0; lfn[i] != '\0' && i < base_end && bi < 8; ++i) {
+        char c = lfn[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (c == ' ' || c == '.') continue;
+        base8[bi++] = fat_valid_83_char(c) ? (uint8_t)c : (uint8_t)'_';
+    }
+    if (bi == 0)
+        base8[bi++] = (uint8_t)'_';
+
+    if (last_dot > 0) {
+        int ei = 0;
+        for (int i = last_dot + 1; lfn[i] != '\0' && ei < 3; ++i) {
+            char c = lfn[i];
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            if (c == ' ') continue;
+            ext3[ei++] = fat_valid_83_char(c) ? (uint8_t)c : (uint8_t)'_';
         }
     }
 
-    fat_sort_entries(out, count);
-    return (int)count;
+    for (uint32_t n = 1u; n <= 999u; ++n) {
+        char tail[6];
+        int tp = 0;
+        tail[tp++] = '~';
+        if (n >= 100u) tail[tp++] = (char)('0' + (n / 100u) % 10u);
+        if (n >= 10u)  tail[tp++] = (char)('0' + (n / 10u) % 10u);
+        tail[tp++] = (char)('0' + (n % 10u));
+
+        for (int i = 0; i < 8; ++i) out11[i] = ' ';
+        for (int i = 0; i < 3; ++i) out11[8 + i] = ext3[i];
+
+        int keep = 8 - tp;
+        if (keep > bi) keep = bi;
+        for (int i = 0; i < keep; ++i) out11[i] = base8[i];
+        for (int i = 0; i < tp; ++i)   out11[keep + i] = (uint8_t)tail[i];
+
+        if (!fat_sfn_exists(vol, dir_clus, out11))
+            return 0;
+    }
+    return -1;
 }
 
-int fat_find_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
-                   fat_dirent_t *out, uint32_t *entry_lba, uint32_t *entry_off)
+static int fat_locate_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
+                            fat_dirent_t *out, uint32_t *sfn_lba, uint32_t *sfn_off,
+                            uint32_t lfn_lbas[20], uint32_t lfn_offs[20], uint8_t *lfn_cnt_out)
 {
-    uint8_t n11[11];
-    if (!vol || !vol->valid || fat_format_name_83(name, n11) != 0)
+    if (!vol || !vol->valid || !name || !name[0])
         return -1;
 
+    fat_lfn_state_t st;
+    fat_lfn_reset(&st);
     uint8_t sec[512];
+    fat_dirent_t cur;
+
     if (dir_clus == 0u && !vol->is_fat32) {
         for (uint32_t s = 0u; s < vol->root_secs; ++s) {
             uint32_t lba = vol->root_lba + s;
@@ -432,18 +642,26 @@ int fat_find_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
             for (uint32_t e = 0u; e < 16u; ++e) {
                 const uint8_t *d = sec + e * 32u;
                 if (d[0] == 0x00u) return -1;
-                if (d[0] == 0xE5u || (d[11] & 0x08u) || d[11] == 0x0Fu) continue;
-                if (fat_name_eq11(d, n11)) {
-                    if (out) {
-                        fat_fmt_83(d, out->name);
-                        out->attr       = d[11];
-                        out->first_clus = ((uint32_t)fat_rd16(d + 20) << 16) | fat_rd16(d + 26);
-                        out->size       = (d[11] & 0x10u) ? 0u : fat_rd32(d + 28);
+                if (d[0] == 0xE5u) { fat_lfn_reset(&st); continue; }
+                if (d[11] == 0x0Fu) { fat_lfn_feed(&st, d, lba, e * 32u); continue; }
+                if (d[11] & 0x08u) { fat_lfn_reset(&st); continue; }
+                fat_populate_dirent(&cur, d, &st);
+                if (fat_str_icmp(cur.name, name) == 0 || fat_str_icmp(cur.sfn, name) == 0) {
+                    if (out) *out = cur;
+                    if (sfn_lba) *sfn_lba = lba;
+                    if (sfn_off) *sfn_off = e * 32u;
+                    if (lfn_cnt_out) {
+                        uint8_t valid_lfn = (st.lfn_active && st.lfn_expect == 0u &&
+                                             fat_lfn_checksum(d) == st.lfn_cksum) ? st.lfn_cnt : 0u;
+                        *lfn_cnt_out = valid_lfn;
+                        for (uint8_t i = 0u; i < valid_lfn; ++i) {
+                            if (lfn_lbas) lfn_lbas[i] = st.lfn_lbas[i];
+                            if (lfn_offs) lfn_offs[i] = st.lfn_offs[i];
+                        }
                     }
-                    if (entry_lba) *entry_lba = lba;
-                    if (entry_off) *entry_off = e * 32u;
                     return 0;
                 }
+                fat_lfn_reset(&st);
             }
         }
         return -1;
@@ -461,18 +679,26 @@ int fat_find_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
             for (uint32_t e = 0u; e < 16u; ++e) {
                 const uint8_t *d = sec + e * 32u;
                 if (d[0] == 0x00u) return -1;
-                if (d[0] == 0xE5u || (d[11] & 0x08u) || d[11] == 0x0Fu) continue;
-                if (fat_name_eq11(d, n11)) {
-                    if (out) {
-                        fat_fmt_83(d, out->name);
-                        out->attr       = d[11];
-                        out->first_clus = ((uint32_t)fat_rd16(d + 20) << 16) | fat_rd16(d + 26);
-                        out->size       = (d[11] & 0x10u) ? 0u : fat_rd32(d + 28);
+                if (d[0] == 0xE5u) { fat_lfn_reset(&st); continue; }
+                if (d[11] == 0x0Fu) { fat_lfn_feed(&st, d, lba, e * 32u); continue; }
+                if (d[11] & 0x08u) { fat_lfn_reset(&st); continue; }
+                fat_populate_dirent(&cur, d, &st);
+                if (fat_str_icmp(cur.name, name) == 0 || fat_str_icmp(cur.sfn, name) == 0) {
+                    if (out) *out = cur;
+                    if (sfn_lba) *sfn_lba = lba;
+                    if (sfn_off) *sfn_off = e * 32u;
+                    if (lfn_cnt_out) {
+                        uint8_t valid_lfn = (st.lfn_active && st.lfn_expect == 0u &&
+                                             fat_lfn_checksum(d) == st.lfn_cksum) ? st.lfn_cnt : 0u;
+                        *lfn_cnt_out = valid_lfn;
+                        for (uint8_t i = 0u; i < valid_lfn; ++i) {
+                            if (lfn_lbas) lfn_lbas[i] = st.lfn_lbas[i];
+                            if (lfn_offs) lfn_offs[i] = st.lfn_offs[i];
+                        }
                     }
-                    if (entry_lba) *entry_lba = lba;
-                    if (entry_off) *entry_off = e * 32u;
                     return 0;
                 }
+                fat_lfn_reset(&st);
             }
         }
         c = fat_get_entry(vol, c);
@@ -481,10 +707,80 @@ int fat_find_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
     return -1;
 }
 
-static int fat_find_free_dirent(fat_vol_t *vol, uint32_t dir_clus,
-                                uint32_t *out_lba, uint32_t *out_off)
+int fat_list_dir(const fat_vol_t *vol, uint32_t dir_clus, fat_dirent_t *out, uint16_t max_entries)
 {
+    if (!vol || !vol->valid || !out || max_entries == 0u)
+        return -1;
+
+    uint16_t count = 0u;
+    uint8_t  sec[512];
+    uint32_t done = 0u;
+    fat_lfn_state_t st;
+    fat_lfn_reset(&st);
+
+    if (dir_clus == 0u && !vol->is_fat32) {
+        for (uint32_t s = 0u; s < vol->root_secs && !done && count < max_entries; ++s) {
+            uint32_t lba = vol->root_lba + s;
+            if (fat_read_sec(vol, lba, sec) != 0)
+                return -1;
+            for (uint32_t e = 0u; e < 16u && count < max_entries; ++e) {
+                const uint8_t *d = sec + e * 32u;
+                if (d[0] == 0x00u) { done = 1u; break; }
+                if (d[0] == 0xE5u) { fat_lfn_reset(&st); continue; }
+                if (d[11] == 0x0Fu) { fat_lfn_feed(&st, d, lba, e * 32u); continue; }
+                if (d[11] & 0x08u) { fat_lfn_reset(&st); continue; }
+                if (d[0] == '.' && (d[1] == ' ' || d[1] == '.')) { fat_lfn_reset(&st); continue; }
+                fat_populate_dirent(&out[count], d, &st);
+                fat_lfn_reset(&st);
+                count++;
+            }
+        }
+    } else {
+        uint32_t c = (dir_clus == 0u) ? vol->root_clus : dir_clus;
+        uint32_t eoc = fat_eoc_min(vol);
+        uint32_t guard = 0u;
+        while (!done && count < max_entries && c >= 2u && c < eoc && guard < 128u) {
+            uint32_t base = fat_clus_to_lba(vol, c);
+            for (uint32_t s = 0u; s < vol->spc && !done && count < max_entries; ++s) {
+                uint32_t lba = base + s;
+                if (fat_read_sec(vol, lba, sec) != 0)
+                    return -1;
+                for (uint32_t e = 0u; e < 16u && count < max_entries; ++e) {
+                    const uint8_t *d = sec + e * 32u;
+                    if (d[0] == 0x00u) { done = 1u; break; }
+                    if (d[0] == 0xE5u) { fat_lfn_reset(&st); continue; }
+                    if (d[11] == 0x0Fu) { fat_lfn_feed(&st, d, lba, e * 32u); continue; }
+                    if (d[11] & 0x08u) { fat_lfn_reset(&st); continue; }
+                    if (d[0] == '.' && (d[1] == ' ' || d[1] == '.')) { fat_lfn_reset(&st); continue; }
+                    fat_populate_dirent(&out[count], d, &st);
+                    fat_lfn_reset(&st);
+                    count++;
+                }
+            }
+            if (!done && count < max_entries)
+                c = fat_get_entry(vol, c);
+            ++guard;
+        }
+    }
+
+    fat_sort_entries(out, count);
+    return (int)count;
+}
+
+int fat_find_entry(const fat_vol_t *vol, uint32_t dir_clus, const char *name,
+                   fat_dirent_t *out, uint32_t *entry_lba, uint32_t *entry_off)
+{
+    return fat_locate_entry(vol, dir_clus, name, out, entry_lba, entry_off, 0, 0, 0);
+}
+
+static int fat_find_free_dirent_run(fat_vol_t *vol, uint32_t dir_clus, uint8_t need,
+                                    uint32_t slot_lbas[6], uint32_t slot_offs[6])
+{
+    if (need == 0u || need > 6u)
+        return -1;
     uint8_t sec[512];
+    uint8_t run = 0u;
+
     if (dir_clus == 0u && !vol->is_fat32) {
         for (uint32_t s = 0u; s < vol->root_secs; ++s) {
             uint32_t lba = vol->root_lba + s;
@@ -493,9 +789,12 @@ static int fat_find_free_dirent(fat_vol_t *vol, uint32_t dir_clus,
             for (uint32_t e = 0u; e < 16u; ++e) {
                 uint8_t lead = sec[e * 32u];
                 if (lead == 0x00u || lead == 0xE5u) {
-                    *out_lba = lba;
-                    *out_off = e * 32u;
-                    return 0;
+                    slot_lbas[run] = lba;
+                    slot_offs[run] = e * 32u;
+                    if (++run == need)
+                        return 0;
+                } else {
+                    run = 0u;
                 }
             }
         }
@@ -515,9 +814,12 @@ static int fat_find_free_dirent(fat_vol_t *vol, uint32_t dir_clus,
             for (uint32_t e = 0u; e < 16u; ++e) {
                 uint8_t lead = sec[e * 32u];
                 if (lead == 0x00u || lead == 0xE5u) {
-                    *out_lba = lba;
-                    *out_off = e * 32u;
-                    return 0;
+                    slot_lbas[run] = lba;
+                    slot_offs[run] = e * 32u;
+                    if (++run == need)
+                        return 0;
+                } else {
+                    run = 0u;
                 }
             }
         }
@@ -526,7 +828,7 @@ static int fat_find_free_dirent(fat_vol_t *vol, uint32_t dir_clus,
         ++guard;
     }
 
-    /* Grow directory by 1 cluster */
+    /* Grow directory by 1 cluster (zeroed, contiguous with any trailing run) */
     uint32_t nc = fat_alloc_cluster(vol);
     if (nc == 0u)
         return -1;
@@ -534,25 +836,73 @@ static int fat_find_free_dirent(fat_vol_t *vol, uint32_t dir_clus,
         (void)fat_set_entry(vol, nc, 0u);
         return -1;
     }
-    *out_lba = fat_clus_to_lba(vol, nc);
-    *out_off = 0u;
-    return 0;
+    uint32_t base = fat_clus_to_lba(vol, nc);
+    for (uint32_t s = 0u; s < vol->spc; ++s) {
+        for (uint32_t e = 0u; e < 16u; ++e) {
+            slot_lbas[run] = base + s;
+            slot_offs[run] = e * 32u;
+            if (++run == need)
+                return 0;
+        }
+    }
+    return -1;
 }
 
-static int fat_write_dirent(const fat_vol_t *vol, uint32_t lba, uint32_t off,
-                            const uint8_t n11[11], uint8_t attr, uint32_t clus, uint32_t size)
+static int fat_write_raw_slot(const fat_vol_t *vol, uint32_t lba, uint32_t off, const uint8_t rec[32])
 {
     uint8_t sec[512];
     if (fat_read_sec(vol, lba, sec) != 0)
         return -1;
-    uint8_t *d = sec + off;
-    fat_zero(d, 32u);
-    fat_copy(d, n11, 11u);
-    d[11] = attr;
-    fat_wr16(d + 20, (uint16_t)(clus >> 16));
-    fat_wr16(d + 26, (uint16_t)(clus & 0xFFFFu));
-    fat_wr32(d + 28, size);
+    fat_copy(sec + off, rec, 32u);
     return fat_write_sec(vol, lba, sec);
+}
+
+static int fat_write_entry_with_lfn(fat_vol_t *vol, uint32_t dir_clus, const char *name,
+                                    const uint8_t meta_tail[21], const uint8_t sfn11[11])
+{
+    uint8_t tmp11[11];
+    uint8_t need_lfn = (uint8_t)fat_needs_lfn(name, tmp11);
+    uint32_t len = 0u;
+    while (name[len] != '\0') ++len;
+    uint8_t num_lfn = need_lfn ? (uint8_t)((len + 12u) / 13u) : 0u;
+    uint8_t need_slots = (uint8_t)(num_lfn + 1u);
+
+    uint32_t slot_lbas[6], slot_offs[6];
+    if (fat_find_free_dirent_run(vol, dir_clus, need_slots, slot_lbas, slot_offs) != 0)
+        return -1;
+
+    uint8_t cksum = fat_lfn_checksum(sfn11);
+    uint8_t rec[32];
+    for (uint8_t i = 0u; i < num_lfn; ++i) {
+        uint8_t seq = (uint8_t)(num_lfn - i);
+        uint8_t ord = (i == 0u) ? (uint8_t)(seq | 0x40u) : seq;
+        fat_lfn_fill_entry(rec, ord, cksum, name, len, seq);
+        if (fat_write_raw_slot(vol, slot_lbas[i], slot_offs[i], rec) != 0)
+            return -1;
+    }
+
+    fat_copy(rec, sfn11, 11u);
+    fat_copy(rec + 11u, meta_tail, 21u);
+    return fat_write_raw_slot(vol, slot_lbas[num_lfn], slot_offs[num_lfn], rec);
+}
+
+static int fat_mark_slot_deleted(const fat_vol_t *vol, uint32_t lba, uint32_t off)
+{
+    uint8_t sec[512];
+    if (fat_read_sec(vol, lba, sec) != 0)
+        return -1;
+    sec[off] = 0xE5u;
+    return fat_write_sec(vol, lba, sec);
+}
+
+static int fat_build_sfn(const fat_vol_t *vol, uint32_t dir_clus, const char *name, uint8_t out11[11])
+{
+    if (!fat_needs_lfn(name, out11))
+        return 0;
+    /* Try uppercase 8.3 first if it fits cleanly (case-only LFN) and doesn't collide */
+    if (fat_format_name_83(name, out11) == 0 && !fat_sfn_exists(vol, dir_clus, out11))
+        return 0;
+    return fat_gen_short_name(vol, dir_clus, name, out11);
 }
 
 static int fat_dir_is_empty(const fat_vol_t *vol, uint32_t dir_clus)
@@ -583,9 +933,11 @@ static int fat_dir_is_empty(const fat_vol_t *vol, uint32_t dir_clus)
 int fat_mkdir(fat_vol_t *vol, uint32_t parent_clus, const char *name)
 {
     uint8_t n11[11];
-    if (!vol || !vol->valid || fat_format_name_83(name, n11) != 0)
+    if (!vol || !vol->valid || !fat_valid_lfn(name))
         return -1;
     if (fat_find_entry(vol, parent_clus, name, 0, 0, 0) == 0)
+        return -1;
+    if (fat_build_sfn(vol, parent_clus, name, n11) != 0)
         return -1;
 
     uint32_t nc = fat_alloc_cluster(vol);
@@ -616,12 +968,12 @@ int fat_mkdir(fat_vol_t *vol, uint32_t parent_clus, const char *name)
         return -1;
     }
 
-    uint32_t lba = 0u, off = 0u;
-    if (fat_find_free_dirent(vol, parent_clus, &lba, &off) != 0) {
-        (void)fat_set_entry(vol, nc, 0u);
-        return -1;
-    }
-    if (fat_write_dirent(vol, lba, off, n11, 0x10u, nc, 0u) != 0) {
+    uint8_t tail[21];
+    fat_zero(tail, 21u);
+    tail[0] = 0x10u;
+    fat_wr16(tail + 9u, (uint16_t)(nc >> 16));
+    fat_wr16(tail + 15u, (uint16_t)(nc & 0xFFFFu));
+    if (fat_write_entry_with_lfn(vol, parent_clus, name, tail, n11) != 0) {
         (void)fat_set_entry(vol, nc, 0u);
         return -1;
     }
@@ -631,44 +983,62 @@ int fat_mkdir(fat_vol_t *vol, uint32_t parent_clus, const char *name)
 int fat_rename(fat_vol_t *vol, uint32_t dir_clus, const char *old_name, const char *new_name)
 {
     uint8_t n11[11];
-    uint32_t lba = 0u, off = 0u;
-    if (!vol || !vol->valid || fat_format_name_83(new_name, n11) != 0)
+    uint32_t old_lba = 0u, old_off = 0u;
+    uint32_t old_lfn_lbas[20], old_lfn_offs[20];
+    uint8_t old_lfn_cnt = 0u;
+
+    if (!vol || !vol->valid || !fat_valid_lfn(new_name))
         return -1;
-    if (fat_find_entry(vol, dir_clus, old_name, 0, &lba, &off) != 0)
+    if (fat_locate_entry(vol, dir_clus, old_name, 0, &old_lba, &old_off,
+                         old_lfn_lbas, old_lfn_offs, &old_lfn_cnt) != 0)
         return -1;
-    if (fat_find_entry(vol, dir_clus, new_name, 0, 0, 0) == 0)
-        return -1;
+
+    uint32_t col_lba = 0u, col_off = 0u;
+    if (fat_locate_entry(vol, dir_clus, new_name, 0, &col_lba, &col_off, 0, 0, 0) == 0) {
+        if (col_lba != old_lba || col_off != old_off)
+            return -1;
+    }
+
     uint8_t sec[512];
-    if (fat_read_sec(vol, lba, sec) != 0)
+    if (fat_read_sec(vol, old_lba, sec) != 0)
         return -1;
-    fat_copy(sec + off, n11, 11u);
-    return fat_write_sec(vol, lba, sec);
+    uint8_t tail[21];
+    fat_copy(tail, sec + old_off + 11u, 21u);
+
+    if (fat_build_sfn(vol, dir_clus, new_name, n11) != 0)
+        return -1;
+    if (fat_write_entry_with_lfn(vol, dir_clus, new_name, tail, n11) != 0)
+        return -1;
+
+    for (uint8_t i = 0u; i < old_lfn_cnt; ++i)
+        (void)fat_mark_slot_deleted(vol, old_lfn_lbas[i], old_lfn_offs[i]);
+    return fat_mark_slot_deleted(vol, old_lba, old_off);
 }
 
 int fat_delete(fat_vol_t *vol, uint32_t dir_clus, const char *name)
 {
     fat_dirent_t ent;
     uint32_t lba = 0u, off = 0u;
+    uint32_t lfn_lbas[20], lfn_offs[20];
+    uint8_t lfn_cnt = 0u;
     if (!vol || !vol->valid)
         return -1;
-    if (fat_find_entry(vol, dir_clus, name, &ent, &lba, &off) != 0)
+    if (fat_locate_entry(vol, dir_clus, name, &ent, &lba, &off, lfn_lbas, lfn_offs, &lfn_cnt) != 0)
         return -1;
     if ((ent.attr & 0x10u) != 0u && !fat_dir_is_empty(vol, ent.first_clus))
         return -1;
     if (ent.first_clus >= 2u)
         fat_free_chain(vol, ent.first_clus);
-    uint8_t sec[512];
-    if (fat_read_sec(vol, lba, sec) != 0)
-        return -1;
-    sec[off] = 0xE5u;
-    return fat_write_sec(vol, lba, sec);
+    for (uint8_t i = 0u; i < lfn_cnt; ++i)
+        (void)fat_mark_slot_deleted(vol, lfn_lbas[i], lfn_offs[i]);
+    return fat_mark_slot_deleted(vol, lba, off);
 }
 
 int fat_create_or_replace_file(fat_vol_t *vol, uint32_t dir_clus, const char *name,
                                uint32_t size, uint32_t *first_clus_out)
 {
     uint8_t n11[11];
-    if (!vol || !vol->valid || !first_clus_out || fat_format_name_83(name, n11) != 0)
+    if (!vol || !vol->valid || !first_clus_out || !fat_valid_lfn(name))
         return -1;
 
     fat_dirent_t existing;
@@ -679,18 +1049,22 @@ int fat_create_or_replace_file(fat_vol_t *vol, uint32_t dir_clus, const char *na
             return -1;
     }
 
+    if (fat_build_sfn(vol, dir_clus, name, n11) != 0)
+        return -1;
+
     uint32_t clus_bytes = (uint32_t)vol->spc * 512u;
     uint32_t need_clus = (size + clus_bytes - 1u) / clus_bytes;
     uint32_t first = 0u;
     if (fat_alloc_chain(vol, need_clus, &first) != 0)
         return -1;
 
-    uint32_t lba = 0u, off = 0u;
-    if (fat_find_free_dirent(vol, dir_clus, &lba, &off) != 0) {
-        if (first != 0u) fat_free_chain(vol, first);
-        return -1;
-    }
-    if (fat_write_dirent(vol, lba, off, n11, 0x20u, first, size) != 0) {
+    uint8_t tail[21];
+    fat_zero(tail, 21u);
+    tail[0] = 0x20u;
+    fat_wr16(tail + 9u, (uint16_t)(first >> 16));
+    fat_wr16(tail + 15u, (uint16_t)(first & 0xFFFFu));
+    fat_wr32(tail + 17u, size);
+    if (fat_write_entry_with_lfn(vol, dir_clus, name, tail, n11) != 0) {
         if (first != 0u) fat_free_chain(vol, first);
         return -1;
     }

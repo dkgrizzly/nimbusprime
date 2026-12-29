@@ -205,10 +205,9 @@ int blk_save_floppy_as(uint8_t drv, uint8_t dev, uint32_t dir_clus, const char *
 
     char *dst_name = (drv == 0u) ? g_pn.drv_a_name : g_pn.drv_b_name;
     uint32_t k = 0u;
-    while (name[k] && k < 23u) {
-        char ch = name[k];
-        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
-        dst_name[k++] = ch;
+    while (name[k] && k < sizeof(g_pn.drv_a_name) - 1u) {
+        dst_name[k] = name[k];
+        ++k;
     }
     dst_name[k] = '\0';
     blk_bind_writeback(drv, dev, first_clus, FLOPPY_RAW_SIZE, 0u);
@@ -384,7 +383,7 @@ int blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, con
     char *dst_name = (drv == 0u) ? g_pn.drv_a_name : g_pn.drv_b_name;
     if (name) {
         uint32_t k = 0u;
-        for (; name[k] && k < 23u; ++k) dst_name[k] = name[k];
+        for (; name[k] && k < sizeof(g_pn.drv_a_name) - 1u; ++k) dst_name[k] = name[k];
         dst_name[k] = '\0';
     } else {
         dst_name[0] = '\0';

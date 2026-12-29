@@ -89,7 +89,7 @@ enum {
     CFM_FMT_STEP2
 };
 
-#define BROWSE_MAX_ENTRIES  48u
+#define BROWSE_MAX_ENTRIES  128u
 #define BROWSE_MAX_DEPTH    8u
 
 static uint8_t  g_uart_esc = 0u;
@@ -110,7 +110,7 @@ static uint8_t      g_browse_fm     = 0u; /* 1 when in File Manager mode */
 static fat_dev_t    g_browse_dev    = FAT_DEV_SD;
 static fat_vol_t    g_browse_vol;
 static uint32_t     g_dir_stack[BROWSE_MAX_DEPTH];
-static char         g_dir_names[BROWSE_MAX_DEPTH][13];
+static char         g_dir_names[BROWSE_MAX_DEPTH][FAT_MAX_NAME];
 static uint8_t      g_dir_depth     = 0u;
 static fat_dirent_t g_dir_ents[BROWSE_MAX_ENTRIES];
 static uint16_t     g_dir_count     = 0u;
@@ -124,7 +124,7 @@ static fat_vol_t    g_act_src_vol;
 static fat_dev_t    g_dst_dev       = FAT_DEV_USB;
 static fat_vol_t    g_dst_vol;
 static uint32_t     g_dst_stack[BROWSE_MAX_DEPTH];
-static char         g_dst_names[BROWSE_MAX_DEPTH][13];
+static char         g_dst_names[BROWSE_MAX_DEPTH][FAT_MAX_NAME];
 static uint8_t      g_dst_depth     = 0u;
 static fat_dirent_t g_dst_ents[BROWSE_MAX_ENTRIES];
 static uint16_t     g_dst_count     = 0u;
@@ -136,10 +136,10 @@ static uint8_t      g_fmt_fat32     = 1u;
 static char         g_fmt_label[12];
 static uint8_t      g_txt_purpose   = TXT_NONE;
 static uint8_t      g_txt_ret_page  = OSD_PAGE_MAIN;
-static uint8_t      g_txt_max_len   = 12u;
+static uint8_t      g_txt_max_len   = 48u;
 static char         g_txt_title[48];
 static char         g_txt_prompt[48];
-static char         g_txt_buf[16];
+static char         g_txt_buf[FAT_MAX_NAME];
 static uint8_t      g_txt_len       = 0u;
 static uint8_t      g_cfm_purpose   = CFM_NONE;
 static uint8_t      g_cfm_ret_page  = OSD_PAGE_MAIN;
@@ -216,6 +216,54 @@ static uint32_t app_str(char *dst, uint32_t pos, uint32_t cap, const char *s)
         dst[pos++] = *s++;
     dst[pos] = '\0';
     return pos;
+}
+
+static uint32_t str_len(const char *s)
+{
+    uint32_t n = 0u;
+    if (s) {
+        while (s[n]) ++n;
+    }
+    return n;
+}
+
+static uint32_t app_str_trunc(char *dst, uint32_t pos, uint32_t cap, const char *s, uint32_t max_chars)
+{
+    if (!s || max_chars == 0u)
+        return pos;
+    uint32_t len = str_len(s);
+    if (len <= max_chars)
+        return app_str(dst, pos, cap, s);
+    uint32_t keep = (max_chars > 3u) ? (max_chars - 3u) : max_chars;
+    for (uint32_t i = 0u; i < keep && pos + 1u < cap; ++i)
+        dst[pos++] = s[i];
+    if (max_chars > 3u) {
+        for (uint32_t i = 0u; i < 3u && pos + 1u < cap; ++i)
+            dst[pos++] = '.';
+    }
+    dst[pos] = '\0';
+    return pos;
+}
+
+static void build_path_tail(char *dst, uint32_t cap, const char *prefix,
+                            char names[BROWSE_MAX_DEPTH][FAT_MAX_NAME], uint8_t depth,
+                            uint32_t max_path)
+{
+    char full[256];
+    uint32_t fp = 0u;
+    full[0] = '\0';
+    for (uint8_t d = 0u; d <= depth; ++d) {
+        if (d > 1u) fp = app_str(full, fp, sizeof(full), "/");
+        fp = app_str(full, fp, sizeof(full), names[d]);
+    }
+    uint32_t p = app_str(dst, 0u, cap, prefix);
+    if (fp <= max_path) {
+        (void)app_str(dst, p, cap, full);
+    } else {
+        uint32_t skip = fp - max_path + 3u;
+        p = app_str(dst, p, cap, "...");
+        (void)app_str(dst, p, cap, full + skip);
+    }
 }
 
 static uint32_t app_u32(char *dst, uint32_t pos, uint32_t cap, uint32_t v)
@@ -422,7 +470,7 @@ static void open_text_input(uint8_t purpose, uint8_t ret_page, const char *title
 {
     g_txt_purpose  = purpose;
     g_txt_ret_page = ret_page;
-    g_txt_max_len  = (max_len > 14u) ? 14u : max_len;
+    g_txt_max_len  = (max_len > (FAT_MAX_NAME - 1u)) ? (uint8_t)(FAT_MAX_NAME - 1u) : max_len;
     str_cp(g_txt_title, title, sizeof(g_txt_title));
     str_cp(g_txt_prompt, prompt, sizeof(g_txt_prompt));
     str_cp(g_txt_buf, initial ? initial : "", (uint32_t)g_txt_max_len + 1u);
@@ -490,7 +538,7 @@ static void browse_open(uint8_t target, uint8_t fm_mode)
         g_browse_dev = FAT_DEV_SD;
     g_dir_depth = 0u;
     g_dir_stack[0] = 0u;
-    str_cp(g_dir_names[0], "/", 13u);
+    str_cp(g_dir_names[0], "/", FAT_MAX_NAME);
     g_osd_cursor = 0u;
     g_osd_scroll = 0u;
     g_osd_page = fm_mode ? OSD_PAGE_FM : OSD_PAGE_BROWSE;
@@ -620,10 +668,10 @@ static void render_page_main(void)
 
     char line[72];
     p = app_str(line, 0u, sizeof(line), "A:");
-    p = app_str(line, p, sizeof(line), g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY");
+    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY", 22u);
     if (g_pn.drv_dirty[0]) p = app_str(line, p, sizeof(line), "[D]");
     p = app_str(line, p, sizeof(line), "  B:");
-    p = app_str(line, p, sizeof(line), g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY");
+    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY", 22u);
     if (g_pn.drv_dirty[1]) p = app_str(line, p, sizeof(line), "[D]");
     osd_puts_clip(ROW_BODY + 12u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, line, ATTR_DIM);
 }
@@ -654,7 +702,7 @@ static void render_page_disks(void)
     uint32_t p;
 
     p = app_str(lines[0], 0u, 68u, "Drive A Mount : ");
-    p = app_str(lines[0], p, 68u, g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY");
+    p = app_str_trunc(lines[0], p, 68u, g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY", 28u);
     if (g_pn.drv_present[0]) (void)append_drv_badges(lines[0], p, 68u, 0u);
     (void)app_str(lines[1], 0u, 68u, "Drive A Eject (Flush if Dirty)");
     p = app_str(lines[2], 0u, 68u, "Drive A Write-Protect : ");
@@ -663,7 +711,7 @@ static void render_page_disks(void)
     (void)app_str(lines[4], 0u, 68u, "Drive A Save As .IMG (SD/USB)...");
 
     p = app_str(lines[5], 0u, 68u, "Drive B Mount : ");
-    p = app_str(lines[5], p, 68u, g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY");
+    p = app_str_trunc(lines[5], p, 68u, g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY", 28u);
     if (g_pn.drv_present[1]) (void)append_drv_badges(lines[5], p, 68u, 1u);
     (void)app_str(lines[6], 0u, 68u, "Drive B Eject (Flush if Dirty)");
     p = app_str(lines[7], 0u, 68u, "Drive B Write-Protect : ");
@@ -672,7 +720,7 @@ static void render_page_disks(void)
     (void)app_str(lines[9], 0u, 68u, "Drive B Save As .IMG (SD/USB)...");
 
     p = app_str(lines[10], 0u, 68u, "SASI HD Mount .IMG : ");
-    p = app_str(lines[10], p, 68u, g_pn.sasi_name[0] ? g_pn.sasi_name : (g_pn.ramdisk_mode ? "RAMDISK 1x64M" : "RAMDISK 2x32M"));
+    p = app_str_trunc(lines[10], p, 68u, g_pn.sasi_name[0] ? g_pn.sasi_name : (g_pn.ramdisk_mode ? "RAMDISK 1x64M" : "RAMDISK 2x32M"), 24u);
     (void)append_drv_badges(lines[10], p, 68u, 2u);
     p = app_str(lines[11], 0u, 68u, "SASI HD Reformat RAMDisk : ");
     (void)app_str(lines[11], p, 68u, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
@@ -699,13 +747,9 @@ static void render_page_browse(void)
                       g_browse_tgt == BROWSE_TGT_SASI ? "SASI" : "BIOS");
     }
 
-    p = app_str(sub, 0u, sizeof(sub), "PATH: ");
-    for (uint8_t d = 0u; d <= g_dir_depth; ++d) {
-        if (d > 1u) p = app_str(sub, p, sizeof(sub), "/");
-        p = app_str(sub, p, sizeof(sub), g_dir_names[d]);
-    }
+    build_path_tail(sub, sizeof(sub), "PATH: ", g_dir_names, g_dir_depth, 46u);
     if (g_browse_ok)
-        p = app_str(sub, p, sizeof(sub), g_browse_vol.is_fat32 ? "  [FAT32]" : "  [FAT16]");
+        (void)app_str(sub, str_len(sub), sizeof(sub), g_browse_vol.is_fat32 ? "  [FAT32]" : "  [FAT16]");
 
     osd_draw_chrome(title, sub,
                     g_browse_fm ? "ENTER:Open/Act  RT/SPC:DirAct  TAB:SD/USB  ESC:Back"
@@ -722,7 +766,7 @@ static void render_page_browse(void)
         uint16_t idx = (uint16_t)(g_osd_scroll + r);
         if (idx >= tot)
             break;
-        char row[68];
+        char row[72];
         if (idx == 0u) {
             uint32_t q = app_str(row, 0u, sizeof(row), "[Switch Source] Currently: ");
             (void)app_str(row, q, sizeof(row), g_browse_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
@@ -737,13 +781,22 @@ static void render_page_browse(void)
             const fat_dirent_t *ent = &g_dir_ents[ei];
             if (ent->attr & 0x10u) {
                 uint32_t q = app_str(row, 0u, sizeof(row), "[DIR] ");
-                (void)app_str(row, q, sizeof(row), ent->name);
+                (void)app_str_trunc(row, q, sizeof(row), ent->name, 56u);
+                if (g_osd_cursor == idx && !g_pn.status_msg[0] && str_len(ent->name) > 56u)
+                    osd_puts_clip(ROW_MSG, WIN_INNER_COL, WIN_COL + WIN_W - 1u, ent->name, ATTR_HI);
             } else {
                 uint32_t q = app_str(row, 0u, sizeof(row), "      ");
-                q = app_str(row, q, sizeof(row), ent->name);
-                while (q < 26u) row[q++] = ' ';
+                q = app_str_trunc(row, q, sizeof(row), ent->name, 48u);
+                while (q < 55u) row[q++] = ' ';
                 row[q] = '\0';
-                (void)app_size(row, q, sizeof(row), ent->size);
+                char sz[12];
+                (void)app_size(sz, 0u, sizeof(sz), ent->size);
+                uint32_t sl = str_len(sz);
+                while (q + sl < 62u) row[q++] = ' ';
+                row[q] = '\0';
+                (void)app_str(row, q, sizeof(row), sz);
+                if (g_osd_cursor == idx && !g_pn.status_msg[0] && str_len(ent->name) > 48u)
+                    osd_puts_clip(ROW_MSG, WIN_INNER_COL, WIN_COL + WIN_W - 1u, ent->name, ATTR_HI);
             }
         }
         osd_draw_item(ROW_BODY + r, (g_osd_cursor == idx), row);
@@ -800,11 +853,7 @@ static void render_page_fm_dest(void)
     p = app_str(title, p, sizeof(title), " -> ");
     (void)app_str(title, p, sizeof(title), g_dst_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
 
-    p = app_str(sub, 0u, sizeof(sub), "DEST: ");
-    for (uint8_t d = 0u; d <= g_dst_depth; ++d) {
-        if (d > 1u) p = app_str(sub, p, sizeof(sub), "/");
-        p = app_str(sub, p, sizeof(sub), g_dst_names[d]);
-    }
+    build_path_tail(sub, sizeof(sub), "DEST: ", g_dst_names, g_dst_depth, 54u);
     osd_draw_chrome(title, sub, "UP/DN:Move  ENTER:Select  ESC:Cancel");
 
     uint16_t tot = dst_total_items();
@@ -833,7 +882,7 @@ static void render_page_fm_dest(void)
             }
             if (di < g_dst_count) {
                 uint32_t q = app_str(row, 0u, sizeof(row), "[DIR] ");
-                (void)app_str(row, q, sizeof(row), g_dst_ents[di].name);
+                (void)app_str_trunc(row, q, sizeof(row), g_dst_ents[di].name, 56u);
             } else {
                 row[0] = '\0';
             }
@@ -881,10 +930,13 @@ static void render_page_format(void)
 
 static void render_page_text_input(void)
 {
-    osd_draw_chrome(g_txt_title, g_txt_prompt, "TYPE:A-Z/0-9/._-  BS:Del  ENTER:OK  ESC:Cancel");
-    char box[68];
+    osd_draw_chrome(g_txt_title, g_txt_prompt, "TYPE:A-Z/0-9/SPC/._-()  BS:Del  ENTER:OK  ESC:Cancel");
+    char box[72];
     uint32_t p = app_str(box, 0u, sizeof(box), "> ");
-    p = app_str(box, p, sizeof(box), g_txt_buf);
+    const char *vis = g_txt_buf;
+    if (g_txt_len > 60u)
+        vis = g_txt_buf + (g_txt_len - 60u);
+    p = app_str(box, p, sizeof(box), vis);
     (void)app_str(box, p, sizeof(box), "_");
     osd_fill_win_row(ROW_BODY + 4u, ' ', ATTR_SEL);
     osd_puts_clip(ROW_BODY + 4u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, box, ATTR_SEL);
@@ -1260,7 +1312,7 @@ static void osd_submit_text(void)
         } else if (blk_save_floppy_as(drv, (uint8_t)dev, 0u, g_txt_buf) == 0) {
             osd_set_msg("Saved floppy and bound write-back.");
         } else {
-            osd_set_msg("Save failed (bad 8.3 name or full).");
+            osd_set_msg("Save failed (bad name or full).");
         }
         g_osd_page = OSD_PAGE_DISKS;
     } else if (purpose == TXT_FMT_LABEL) {
@@ -1409,7 +1461,7 @@ static void osd_handle_enter(void)
             case 3u: blk_create_blank_floppy(0u); osd_set_msg("Created blank 720K FAT12 on A:."); break;
             case 4u:
                 if (!g_pn.drv_present[0]) osd_set_msg("Drive A is empty.");
-                else open_text_input(TXT_SAVE_A, OSD_PAGE_DISKS, "Save Drive A As .IMG", "8.3 filename (root of SD/USB):", g_pn.drv_a_name[0] ? g_pn.drv_a_name : "DRVA.IMG", 12u);
+                else open_text_input(TXT_SAVE_A, OSD_PAGE_DISKS, "Save Drive A As .IMG", "Filename (max 48 chars, root of SD/USB):", g_pn.drv_a_name[0] ? g_pn.drv_a_name : "DRVA.IMG", 48u);
                 break;
             case 5u: browse_open(BROWSE_TGT_DRVB, 0u); break;
             case 6u: blk_eject_floppy(1u); osd_set_msg("Drive B flushed and ejected."); break;
@@ -1417,7 +1469,7 @@ static void osd_handle_enter(void)
             case 8u: blk_create_blank_floppy(1u); osd_set_msg("Created blank 720K FAT12 on B:."); break;
             case 9u:
                 if (!g_pn.drv_present[1]) osd_set_msg("Drive B is empty.");
-                else open_text_input(TXT_SAVE_B, OSD_PAGE_DISKS, "Save Drive B As .IMG", "8.3 filename (root of SD/USB):", g_pn.drv_b_name[0] ? g_pn.drv_b_name : "DRVB.IMG", 12u);
+                else open_text_input(TXT_SAVE_B, OSD_PAGE_DISKS, "Save Drive B As .IMG", "Filename (max 48 chars, root of SD/USB):", g_pn.drv_b_name[0] ? g_pn.drv_b_name : "DRVB.IMG", 48u);
                 break;
             case 10u: browse_open(BROWSE_TGT_SASI, 0u); break;
             case 11u:
@@ -1436,7 +1488,7 @@ static void osd_handle_enter(void)
         uint16_t hdr = g_browse_fm ? 3u : 2u;
         if (g_osd_cursor == 0u) {
             g_browse_dev = (g_browse_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
-            g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", 13u);
+            g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", FAT_MAX_NAME);
             g_osd_cursor = 0u; g_osd_scroll = 0u;
             browse_refresh();
         } else if (g_osd_cursor == 1u) {
@@ -1445,7 +1497,7 @@ static void osd_handle_enter(void)
             if (g_browse_ok) osd_set_msg("Rescanned media.");
         } else if (g_browse_fm && g_osd_cursor == 2u) {
             if (!g_browse_ok) osd_set_msg("No mounted FAT volume.");
-            else open_text_input(TXT_MKDIR, OSD_PAGE_FM, "New Folder", "Enter 8.3 folder name:", "", 11u);
+            else open_text_input(TXT_MKDIR, OSD_PAGE_FM, "New Folder", "Folder name (max 48 chars):", "", 48u);
         } else if (g_dir_depth > 0u && g_osd_cursor == hdr) {
             --g_dir_depth; g_osd_cursor = 0u; g_osd_scroll = 0u;
             browse_refresh();
@@ -1457,7 +1509,7 @@ static void osd_handle_enter(void)
                     if (g_dir_depth + 1u < BROWSE_MAX_DEPTH) {
                         ++g_dir_depth;
                         g_dir_stack[g_dir_depth] = ent->first_clus;
-                        str_cp(g_dir_names[g_dir_depth], ent->name, 13u);
+                        str_cp(g_dir_names[g_dir_depth], ent->name, FAT_MAX_NAME);
                         g_osd_cursor = 0u; g_osd_scroll = 0u;
                         browse_refresh();
                     }
@@ -1479,13 +1531,13 @@ static void osd_handle_enter(void)
                 if (g_dir_depth + 1u < BROWSE_MAX_DEPTH) {
                     ++g_dir_depth;
                     g_dir_stack[g_dir_depth] = g_act_ent.first_clus;
-                    str_cp(g_dir_names[g_dir_depth], g_act_ent.name, 13u);
+                    str_cp(g_dir_names[g_dir_depth], g_act_ent.name, FAT_MAX_NAME);
                     g_osd_cursor = 0u; g_osd_scroll = 0u;
                     browse_refresh();
                 }
                 g_osd_page = OSD_PAGE_FM;
             } else if (g_osd_cursor == 1u) {
-                open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename Folder", "New 8.3 name:", g_act_ent.name, 11u);
+                open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename Folder", "New name (max 48 chars):", g_act_ent.name, 48u);
             } else if (g_osd_cursor == 2u) {
                 open_confirm(CFM_DELETE, OSD_PAGE_FM_ACTION, "Delete empty folder?", g_act_ent.name);
             }
@@ -1495,13 +1547,13 @@ static void osd_handle_enter(void)
                 case 1u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_DRVB); break;
                 case 2u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_SASI); break;
                 case 3u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_BIOS); break;
-                case 4u: open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename File", "New 8.3 name:", g_act_ent.name, 12u); break;
+                case 4u: open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename File", "New name (max 48 chars):", g_act_ent.name, 48u); break;
                 case 5u:
                 case 6u:
                     g_dst_dev = (g_osd_cursor == 5u)
                                 ? ((g_act_src_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD)
                                 : g_act_src_dev;
-                    g_dst_depth = 0u; g_dst_stack[0] = 0u; str_cp(g_dst_names[0], "/", 13u);
+                    g_dst_depth = 0u; g_dst_stack[0] = 0u; str_cp(g_dst_names[0], "/", FAT_MAX_NAME);
                     g_osd_cursor = 0u; g_osd_scroll = 0u;
                     dst_refresh();
                     if (g_dst_ok) g_osd_page = OSD_PAGE_FM_DEST;
@@ -1533,7 +1585,7 @@ static void osd_handle_enter(void)
                     if (seen == want && g_dst_depth + 1u < BROWSE_MAX_DEPTH) {
                         ++g_dst_depth;
                         g_dst_stack[g_dst_depth] = g_dst_ents[di].first_clus;
-                        str_cp(g_dst_names[g_dst_depth], g_dst_ents[di].name, 13u);
+                        str_cp(g_dst_names[g_dst_depth], g_dst_ents[di].name, FAT_MAX_NAME);
                         g_osd_cursor = 0u; g_osd_scroll = 0u;
                         dst_refresh();
                         break;
@@ -1595,10 +1647,17 @@ static char hid_usage_to_input_char(uint8_t usage, uint8_t shift)
 {
     if (usage >= 0x04u && usage <= 0x1Du)
         return (char)('A' + (usage - 0x04u));
-    if (usage >= 0x1Eu && usage <= 0x26u)
-        return (char)('1' + (usage - 0x1Eu));
-    if (usage == 0x27u) return '0';
+    if (usage == 0x1Eu) return shift ? '!' : '1';
+    if (usage >= 0x1Fu && usage <= 0x25u)
+        return (char)('2' + (usage - 0x1Fu));
+    if (usage == 0x26u) return shift ? '(' : '9';
+    if (usage == 0x27u) return shift ? ')' : '0';
     if (usage == 0x2Du) return shift ? '_' : '-';
+    if (usage == 0x2Eu) return shift ? '+' : '=';
+    if (usage == 0x2Fu) return '[';
+    if (usage == 0x30u) return ']';
+    if (usage == 0x35u) return shift ? '~' : 0;
+    if (usage == 0x36u) return ',';
     if (usage == 0x37u) return '.';
     if (usage == 0x2Cu) return ' ';
     return 0;
@@ -1839,7 +1898,7 @@ uint8_t kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod)
             case 0x2Bu: /* TAB */
                 if (g_osd_page == OSD_PAGE_BROWSE || g_osd_page == OSD_PAGE_FM) {
                     g_browse_dev = (g_browse_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
-                    g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", 13u);
+                    g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", FAT_MAX_NAME);
                     g_osd_cursor = 0u; g_osd_scroll = 0u;
                     browse_refresh();
                 }

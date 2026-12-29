@@ -153,10 +153,90 @@ int main(void)
     assert(fat_file_read_range(&sd, back_ent.first_clus, back_ent.size, 0u, chk, fsize) == 0);
     assert(memcmp(pat, chk, fsize) == 0);
 
+    /* 9. VFAT Long Filename (LFN) tests on FAT16 SD & FAT32 USB */
+    const char *lfn_dir = "RM Nimbus Disk Images (1989)";
+    assert(fat_mkdir(&sd, 0u, lfn_dir) == 0);
+    assert(fat_mkdir(&sd, 0u, lfn_dir) != 0); /* Duplicate rejected */
+
+    fat_dirent_t ldir;
+    assert(fat_find_entry(&sd, 0u, "rm nimbus disk images (1989)", &ldir, NULL, NULL) == 0);
+    assert((ldir.attr & 0x10u) != 0u);
+    assert(strcmp(ldir.name, lfn_dir) == 0);
+    assert(strchr(ldir.sfn, '~') != NULL);
+    /* Lookup by generated 8.3 SFN must also work */
+    fat_dirent_t ldir_sfn;
+    assert(fat_find_entry(&sd, 0u, ldir.sfn, &ldir_sfn, NULL, NULL) == 0);
+    assert(ldir_sfn.first_clus == ldir.first_clus);
+
+    /* Colliding LFNs must produce distinct ~1/~2 SFNs */
+    const char *lf1 = "Welcome Disk Version 1.32f.img";
+    const char *lf2 = "Welcome Disk Version 1.40d.img";
+    uint32_t c1 = 0u, c2 = 0u;
+    assert(fat_create_or_replace_file(&sd, ldir.first_clus, lf1, 512u, &c1) == 0);
+    assert(fat_create_or_replace_file(&sd, ldir.first_clus, lf2, 512u, &c2) == 0);
+    uint8_t b1[512], b2[512], br[512];
+    memset(b1, 0x31, 512u);
+    memset(b2, 0x42, 512u);
+    assert(fat_file_write_range(&sd, c1, 512u, 0u, b1, 512u) == 0);
+    assert(fat_file_write_range(&sd, c2, 512u, 0u, b2, 512u) == 0);
+
+    fat_dirent_t e1, e2;
+    assert(fat_find_entry(&sd, ldir.first_clus, lf1, &e1, NULL, NULL) == 0);
+    assert(fat_find_entry(&sd, ldir.first_clus, lf2, &e2, NULL, NULL) == 0);
+    assert(strcmp(e1.name, lf1) == 0 && strcmp(e2.name, lf2) == 0);
+    assert(strcmp(e1.sfn, e2.sfn) != 0);
+    assert(fat_file_read_range(&sd, e1.first_clus, 512u, 0u, br, 512u) == 0 && memcmp(br, b1, 512u) == 0);
+    assert(fat_file_read_range(&sd, e2.first_clus, 512u, 0u, br, 512u) == 0 && memcmp(br, b2, 512u) == 0);
+
+    /* Force sector-boundary-spanning LFN chain (15 dummy entries -> sector 0 slot 15 -> sector 1) */
+    for (int i = 0; i < 12; ++i) {
+        char dn[16];
+        snprintf(dn, sizeof(dn), "PAD%02d.IMG", i);
+        uint32_t dc = 0u;
+        assert(fat_create_or_replace_file(&sd, ldir.first_clus, dn, 0u, &dc) == 0);
+    }
+    const char *span_name = "Boundary Spanning Long Filename Image Test.img";
+    uint32_t cs = 0u;
+    assert(fat_create_or_replace_file(&sd, ldir.first_clus, span_name, 512u, &cs) == 0);
+    assert(fat_file_write_range(&sd, cs, 512u, 0u, b1, 512u) == 0);
+
+    fat_dirent_t es;
+    assert(fat_find_entry(&sd, ldir.first_clus, span_name, &es, NULL, NULL) == 0);
+    assert(strcmp(es.name, span_name) == 0);
+
+    /* Cross-device copy preserving LFN (FAT16 SD -> FAT32 USB -> FAT16 SD) */
+    assert(fat_copy_file(&sd, &es, &usb, bdir.first_clus, es.name, on_prog) == 0);
+    fat_dirent_t eu;
+    assert(fat_find_entry(&usb, bdir.first_clus, span_name, &eu, NULL, NULL) == 0);
+    assert(strcmp(eu.name, span_name) == 0);
+    assert(fat_file_read_range(&usb, eu.first_clus, 512u, 0u, br, 512u) == 0 && memcmp(br, b1, 512u) == 0);
+
+    /* Rename LFN -> LFN -> 8.3 -> LFN, then delete everything and verify empty */
+    const char *ren_lfn = "Renamed Long Filename Disk Image.img";
+    assert(fat_rename(&sd, ldir.first_clus, span_name, ren_lfn) == 0);
+    assert(fat_find_entry(&sd, ldir.first_clus, span_name, NULL, NULL, NULL) != 0);
+    assert(fat_find_entry(&sd, ldir.first_clus, ren_lfn, &es, NULL, NULL) == 0);
+    assert(strcmp(es.name, ren_lfn) == 0);
+    assert(fat_rename(&sd, ldir.first_clus, ren_lfn, "SHORT.IMG") == 0);
+    assert(fat_find_entry(&sd, ldir.first_clus, "SHORT.IMG", &es, NULL, NULL) == 0);
+    assert(strcmp(es.name, "SHORT.IMG") == 0 && strcmp(es.sfn, "SHORT.IMG") == 0);
+    assert(fat_rename(&sd, ldir.first_clus, "SHORT.IMG", "Back To Long Name Again.img") == 0);
+    assert(fat_delete(&sd, ldir.first_clus, "Back To Long Name Again.img") == 0);
+    assert(fat_delete(&sd, ldir.first_clus, lf1) == 0);
+    assert(fat_delete(&sd, ldir.first_clus, lf2) == 0);
+    for (int i = 0; i < 12; ++i) {
+        char dn[16];
+        snprintf(dn, sizeof(dn), "PAD%02d.IMG", i);
+        assert(fat_delete(&sd, ldir.first_clus, dn) == 0);
+    }
+    assert(fat_list_dir(&sd, ldir.first_clus, ents, 16u) == 0);
+    assert(fat_delete(&sd, 0u, lfn_dir) == 0);
+    assert(fat_find_entry(&sd, 0u, lfn_dir, NULL, NULL, NULL) != 0);
+
     free(pat);
     free(chk);
     free(g_sd_buf);
     free(g_usb_buf);
-    printf("PASS: test_fat_fs (FAT16/FAT32 format, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
+    printf("PASS: test_fat_fs (FAT16/FAT32 format, LFN/SFN, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
     return 0;
 }
