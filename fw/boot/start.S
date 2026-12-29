@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus G1 Stage-1 Bootloader Startup (XC3S1600E 8 KB BRAM) */
+/* NimbusPrime Stage-1 Bootloader Startup (8 KB boot_sram) */
 
     .section .text.start, "ax"
     .global _start

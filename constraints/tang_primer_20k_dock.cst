@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# NimbusPrime — Sipeed Tang Primer 20K Core + Dock Physical Constraints (GW2A-LV18PG256C8/I7)
+#
+# Dock 4x PMOD Headers (reserved allocation notes):
+#   - Half of one PMOD (4 I/O pins + 3V3/GND) is reserved for an adapted RM2 wireless module.
+#   - Remaining PMOD headers are available for future expansion (user VIA / parallel / debug).
+
+# -----------------------------------------------------------------------------
+# System Clock (27.000 MHz crystal on Core Board) & Buttons / LEDs
+# -----------------------------------------------------------------------------
+IO_LOC  "clk_27" H11;
+IO_PORT "clk_27" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+
+# btn_n[0] is on 3.3V Bank; btn_n[1..4] are on 1.5V DDR3 Bank!
+IO_LOC  "btn_n[0]" T10;
+IO_PORT "btn_n[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+IO_LOC  "btn_n[1]" T3;
+IO_PORT "btn_n[1]" IO_TYPE=LVCMOS15 PULL_MODE=UP BANK_VCCIO=1.5;
+IO_LOC  "btn_n[2]" T2;
+IO_PORT "btn_n[2]" IO_TYPE=LVCMOS15 PULL_MODE=UP BANK_VCCIO=1.5;
+IO_LOC  "btn_n[3]" D7;
+IO_PORT "btn_n[3]" IO_TYPE=LVCMOS15 PULL_MODE=UP BANK_VCCIO=1.5;
+IO_LOC  "btn_n[4]" C7;
+IO_PORT "btn_n[4]" IO_TYPE=LVCMOS15 PULL_MODE=UP BANK_VCCIO=1.5;
+
+IO_LOC  "led_n[0]" C13;
+IO_PORT "led_n[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "led_n[1]" A13;
+IO_PORT "led_n[1]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "led_n[2]" N16;
+IO_PORT "led_n[2]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "led_n[3]" N14;
+IO_PORT "led_n[3]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "led_n[4]" L14;
+IO_PORT "led_n[4]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "led_n[5]" L16;
+IO_PORT "led_n[5]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+
+# -----------------------------------------------------------------------------
+# BL702 USB-JTAG / Debug & KVM UART (115200 8N1)
+# -----------------------------------------------------------------------------
+IO_LOC  "uart_tx" M11;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "uart_rx" T13;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+# -----------------------------------------------------------------------------
+# Onboard 4 MB SPI NOR Flash (W25Q32, requires use_mspi_as_gpio=1)
+# -----------------------------------------------------------------------------
+IO_LOC  "spi_cs_n" M9;
+IO_PORT "spi_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "spi_clk"  L10;
+IO_PORT "spi_clk"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "spi_mosi" R10;
+IO_PORT "spi_mosi" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "spi_miso" P10;
+IO_PORT "spi_miso" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+# -----------------------------------------------------------------------------
+# Core Board MicroSD / TF Card Slot
+# -----------------------------------------------------------------------------
+IO_LOC  "sd_clk"  N10;
+IO_PORT "sd_clk"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "sd_mosi" R14;
+IO_PORT "sd_mosi" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "sd_miso" M8;
+IO_PORT "sd_miso" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "sd_cs_n" N11;
+IO_PORT "sd_cs_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "sd_dat1" M7;
+IO_PORT "sd_dat1" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "sd_dat2" M10;
+IO_PORT "sd_dat2" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "sd_cd_n" D15;
+IO_PORT "sd_cd_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+# -----------------------------------------------------------------------------
+# Dock HDMI (TMDS via OSER10 + TLVDS_OBUF)
+# -----------------------------------------------------------------------------
+IO_LOC  "tmds_clk_p"   G16,H15;
+IO_PORT "tmds_clk_p"   PULL_MODE=NONE DRIVE=3.5;
+IO_LOC  "tmds_d_p[0]"  H14,H16;
+IO_PORT "tmds_d_p[0]"  PULL_MODE=NONE DRIVE=3.5;
+IO_LOC  "tmds_d_p[1]"  J15,K16;
+IO_PORT "tmds_d_p[1]"  PULL_MODE=NONE DRIVE=3.5;
+IO_LOC  "tmds_d_p[2]"  K14,K15;
+IO_PORT "tmds_d_p[2]"  PULL_MODE=NONE DRIVE=3.5;
+
+# -----------------------------------------------------------------------------
+# Dock Audio DAC (PT8211 + LPA4809 PA)
+# -----------------------------------------------------------------------------
+IO_LOC  "hp_bck" N15;
+IO_PORT "hp_bck" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "hp_ws"  P16;
+IO_PORT "hp_ws"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "hp_din" P15;
+IO_PORT "hp_din" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "pa_en"  R16;
+IO_PORT "pa_en"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+
+# -----------------------------------------------------------------------------
+# Shared Active-Low Reset (RTL8201F Ethernet PHY + USB3317 ULPI PHY)
+# -----------------------------------------------------------------------------
+IO_LOC  "phy_rst_n" F10;
+IO_PORT "phy_rst_n" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=16;
+
+# -----------------------------------------------------------------------------
+# Dock 10/100 RMII Ethernet (Realtek RTL8201F)
+# -----------------------------------------------------------------------------
+IO_LOC  "eth_ref_clk" A9;
+IO_PORT "eth_ref_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "eth_crs_dv"  M6;
+IO_PORT "eth_crs_dv"  IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "eth_rxd[0]"  F15;
+IO_PORT "eth_rxd[0]"  IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "eth_rxd[1]"  C9;
+IO_PORT "eth_rxd[1]"  IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC  "eth_txen"    E16;
+IO_PORT "eth_txen"    IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=16;
+IO_LOC  "eth_txd[0]"  D16;
+IO_PORT "eth_txd[0]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "eth_txd[1]"  E14;
+IO_PORT "eth_txd[1]"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "eth_mdc"     F14;
+IO_PORT "eth_mdc"     IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8;
+IO_LOC  "eth_mdio"    F16;
+IO_PORT "eth_mdio"    IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 OPEN_DRAIN=ON;
+
+# -----------------------------------------------------------------------------
+# Dock USB-OTG High-Speed ULPI PHY (USB3317 @ 60 MHz)
+# -----------------------------------------------------------------------------
+IO_LOC  "ulpi_clk"     T15;
+IO_PORT "ulpi_clk"     IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "ulpi_dir"     K12;
+IO_PORT "ulpi_dir"     IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "ulpi_nxt"     K13;
+IO_PORT "ulpi_nxt"     IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_LOC  "ulpi_stp"     K11;
+IO_PORT "ulpi_stp"     IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[0]" G11;
+IO_PORT "ulpi_data[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[1]" H12;
+IO_PORT "ulpi_data[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[2]" J12;
+IO_PORT "ulpi_data[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[3]" H13;
+IO_PORT "ulpi_data[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[4]" T14;
+IO_PORT "ulpi_data[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[5]" R13;
+IO_PORT "ulpi_data[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[6]" P13;
+IO_PORT "ulpi_data[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+IO_LOC  "ulpi_data[7]" R12;
+IO_PORT "ulpi_data[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8;
+
+# -----------------------------------------------------------------------------
+# Core Board 128 MB DDR3 SDRAM (IMD128M16R39CG8GNF-125, Bank VCCIO=1.5V)
+# -----------------------------------------------------------------------------
+IO_LOC  "ddr_addr[0]"  F7;
+IO_PORT "ddr_addr[0]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[1]"  A4;
+IO_PORT "ddr_addr[1]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[2]"  D6;
+IO_PORT "ddr_addr[2]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[3]"  F8;
+IO_PORT "ddr_addr[3]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[4]"  C4;
+IO_PORT "ddr_addr[4]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[5]"  E6;
+IO_PORT "ddr_addr[5]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[6]"  B1;
+IO_PORT "ddr_addr[6]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[7]"  D8;
+IO_PORT "ddr_addr[7]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[8]"  A5;
+IO_PORT "ddr_addr[8]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[9]"  F9;
+IO_PORT "ddr_addr[9]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[10]" K3;
+IO_PORT "ddr_addr[10]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[11]" B7;
+IO_PORT "ddr_addr[11]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[12]" A3;
+IO_PORT "ddr_addr[12]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_addr[13]" C8;
+IO_PORT "ddr_addr[13]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+IO_LOC  "ddr_ba[0]" H4;
+IO_PORT "ddr_ba[0]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_ba[1]" D3;
+IO_PORT "ddr_ba[1]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_ba[2]" H5;
+IO_PORT "ddr_ba[2]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+IO_LOC  "ddr_dq[0]"  G5;
+IO_PORT "ddr_dq[0]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[1]"  F5;
+IO_PORT "ddr_dq[1]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[2]"  F4;
+IO_PORT "ddr_dq[2]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[3]"  F3;
+IO_PORT "ddr_dq[3]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[4]"  E2;
+IO_PORT "ddr_dq[4]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[5]"  C1;
+IO_PORT "ddr_dq[5]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[6]"  E1;
+IO_PORT "ddr_dq[6]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[7]"  B3;
+IO_PORT "ddr_dq[7]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[8]"  M3;
+IO_PORT "ddr_dq[8]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[9]"  K4;
+IO_PORT "ddr_dq[9]"  IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[10]" N2;
+IO_PORT "ddr_dq[10]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[11]" L1;
+IO_PORT "ddr_dq[11]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[12]" P4;
+IO_PORT "ddr_dq[12]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[13]" H3;
+IO_PORT "ddr_dq[13]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[14]" R1;
+IO_PORT "ddr_dq[14]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+IO_LOC  "ddr_dq[15]" M2;
+IO_PORT "ddr_dq[15]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 VREF=INTERNAL BANK_VCCIO=1.5;
+
+IO_LOC  "ddr_dqs_p[0]" G2,G3;
+IO_PORT "ddr_dqs_p[0]" IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_dqs_p[1]" J5,K6;
+IO_PORT "ddr_dqs_p[1]" IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+IO_LOC  "ddr_dm[0]" G1;
+IO_PORT "ddr_dm[0]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_dm[1]" K5;
+IO_PORT "ddr_dm[1]" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+IO_LOC  "ddr_ck_p"    J1,J3;
+IO_PORT "ddr_ck_p"    IO_TYPE=SSTL15D PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_cke"     J2;
+IO_PORT "ddr_cke"     IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_cs_n"    P5;
+IO_PORT "ddr_cs_n"    IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_ras_n"   R4;
+IO_PORT "ddr_ras_n"   IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_cas_n"   R6;
+IO_PORT "ddr_cas_n"   IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_we_n"    L2;
+IO_PORT "ddr_we_n"    IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_odt"     R3;
+IO_PORT "ddr_odt"     IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+IO_LOC  "ddr_reset_n" B9;
+IO_PORT "ddr_reset_n" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;

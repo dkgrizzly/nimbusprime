@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoNimbus G1 — 4 KB Direct-Mapped Instruction Cache (256 lines x 16 B, 3x RAMB16)
-// AHB-Lite read-only slave on Hazard3 I-port; 4-word CWF BL=4 burst master on LPDDR arbiter.
+// NimbusPrime — 4 KB Direct-Mapped Instruction Cache (256 lines x 16 B, 2 BSRAM)
+// AHB-Lite read-only slave on Hazard3 I-port; 4-word CWF BL=4 burst master on DDR3 arbiter.
 
 `timescale 1ns / 1ps
 
-module icache_g1 #(
-    parameter integer MEM_ADDR_W = 25 // 32 MB LPDDR
+module icache_xip #(
+    parameter integer MEM_ADDR_W = 27 // 128 MB DDR3
 ) (
     input  wire                  clk,
     input  wire                  rst_n,

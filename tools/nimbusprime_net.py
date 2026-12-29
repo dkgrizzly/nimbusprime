@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""PanoNimbus Host Ethernet Utility: TFTP/HTTP Disk & BIOS Uploader + Z80-SIO Ch B Bridge."""
+"""NimbusPrime Host Ethernet Utility: TFTP/HTTP Disk & BIOS Uploader + Z80-SIO Ch B Bridge."""
 
 import argparse
 import socket
@@ -37,8 +37,8 @@ def tftp_put(host: str, remote_name: str, data: bytes, port: int = 69, timeout: 
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="PanoNimbus Ethernet disk/BIOS uploader & SIO-B bridge")
-    ap.add_argument("--host", default="192.0.2.186", help="PanoNimbus IPv4 address")
+    ap = argparse.ArgumentParser(description="NimbusPrime Ethernet disk/BIOS uploader & SIO-B bridge")
+    ap.add_argument("--host", default="192.0.2.186", help="NimbusPrime IPv4 address")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_put = sub.add_parser("put", help="Upload floppy/SASI/BIOS image via TFTP")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify GPLv3 license hygiene across first-party PanoNimbus files."""
+"""Verify GPLv3 license hygiene across first-party NimbusPrime files."""
 
 import os
 import sys
@@ -29,7 +29,7 @@ def main() -> int:
     for sub in SCAN_SUBDIRS:
         sub_root = os.path.join(ROOT, sub)
         if not os.path.isdir(sub_root):
-            errors.append(f"Missing required PanoNimbus directory: {sub}/")
+            errors.append(f"Missing required NimbusPrime directory: {sub}/")
             continue
         for dirpath, dirnames, filenames in os.walk(sub_root):
             dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
@@ -53,7 +53,7 @@ def main() -> int:
             print(f"ERROR: {err}", file=sys.stderr)
         return 1
 
-    print(f"License check OK: {checked} first-party PanoNimbus source files verified GPL-3.0-or-later.")
+    print(f"License check OK: {checked} first-party NimbusPrime source files verified GPL-3.0-or-later.")
     return 0
 
 

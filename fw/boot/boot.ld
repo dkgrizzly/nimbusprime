@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus G1 Stage-1 Bootloader Linker Script (2 KB code/rodata in 8 KB BRAM) */
+/* NimbusPrime Stage-1 Bootloader Linker Script (2 KB code/rodata in 8 KB boot_sram) */
 
 OUTPUT_ARCH(riscv)
 ENTRY(_start)

@@ -139,7 +139,6 @@ module ulpi_usb_host #(
     wire [7:0] ulpi_rx_d;
     wire       ulpi_tx_en = !ulpi_dir;
 
-`ifdef SIMULATION
 `ifdef VERILATOR
     assign ulpi_data        = 8'h00;
     assign sim_ulpi_data_o  = ulpi_tx_d;
@@ -148,22 +147,6 @@ module ulpi_usb_host #(
 `else
     assign ulpi_data = ulpi_tx_en ? ulpi_tx_d : 8'hzz;
     assign ulpi_rx_d = ulpi_data;
-`endif
-`else
-    genvar u;
-    generate
-        for (u = 0; u < 8; u = u + 1) begin : gen_ulpi_d
-            IOBUF #(
-                .DRIVE (12),
-                .SLEW  ("FAST")
-            ) u_ulpi_iob (
-                .I  (ulpi_tx_d[u]),
-                .O  (ulpi_rx_d[u]),
-                .T  (ulpi_dir),
-                .IO (ulpi_data[u])
-            );
-        end
-    endgenerate
 `endif
 
     // -------------------------------------------------------------------------

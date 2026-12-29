@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoNimbus Milestone 2 — Verilator Wrapper uniting nimbus_core + nimbus_vga + dvi_ch7301_tx
-// Used to boot real RM Nimbus BIOS ROMs and capture exact 1280x1024 DVI-I/VGA PNG frames.
+// NimbusPrime Milestone 2 — Verilator Wrapper uniting nimbus_core + nimbus_vga
+// Used to boot real RM Nimbus BIOS ROMs and capture exact 1280x1024 video frames.
 
 `timescale 1ns / 1ps
 
@@ -173,19 +173,12 @@ module nimbus_m2_sim_top (
         .vid_frame_tick (vid_frame_tick)
     );
 
-    wire d0_clkp, d0_clkn, d0_rstn, d1_clkp, d1_clkn, d1_rstn;
-    dvi_ch7301_tx #(.HAS_CLK_N(1)) u_dvi0 (
-        .pix_clk(pix_clk), .pix_clk_90(pix_clk), .rst_n(rst_n),
-        .hsync_in(vid_hsync), .vsync_in(vid_vsync), .de_in(vid_de),
-        .r_in(vid_r), .g_in(vid_g), .b_in(vid_b),
-        .dvi_hsync(dvi0_hsync), .dvi_vsync(dvi0_vsync), .dvi_de(dvi0_de),
-        .dvi_clk_p(d0_clkp), .dvi_clk_n(d0_clkn), .dvi_data(dvi0_data), .dvi_reset_n(d0_rstn)
-    );
-    dvi_ch7301_tx #(.HAS_CLK_N(1)) u_dvi1 (
-        .pix_clk(pix_clk), .pix_clk_90(pix_clk), .rst_n(rst_n),
-        .hsync_in(vid_hsync), .vsync_in(vid_vsync), .de_in(vid_de),
-        .r_in(vid_r), .g_in(vid_g), .b_in(vid_b),
-        .dvi_hsync(dvi1_hsync), .dvi_vsync(dvi1_vsync), .dvi_de(dvi1_de),
-        .dvi_clk_p(d1_clkp), .dvi_clk_n(d1_clkn), .dvi_data(dvi1_data), .dvi_reset_n(d1_rstn)
-    );
+    assign dvi0_hsync = vid_hsync;
+    assign dvi0_vsync = vid_vsync;
+    assign dvi0_de    = vid_de;
+    assign dvi0_data  = {vid_r[7:4], vid_g[7:4], vid_b[7:4]};
+    assign dvi1_hsync = vid_hsync;
+    assign dvi1_vsync = vid_vsync;
+    assign dvi1_de    = vid_de;
+    assign dvi1_data  = {vid_r[7:4], vid_g[7:4], vid_b[7:4]};
 endmodule

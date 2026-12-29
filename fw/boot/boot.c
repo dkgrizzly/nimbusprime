@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus G1 Stage-1 Bootloader (2 KB in boot_sram)
- *   1. Configures UART (115200 @ 25 MHz) & prints "[G1-BOOT] "
- *   2. Waits for LPDDR init & calibrates rd_tap (0..7) using scratch 0x801F_F000
- *   3. Loads PNFW Stage-2 control firmware from SPI 0x0C0000 -> LPDDR 0x8019_0000
- *   4. Verifies FNV-1a checksum, issues fence.i, and jumps to 0x8019_0000 */
+/* NimbusPrime Stage-1 Bootloader (2 KB in 8 KB boot_sram; adapted for DDR3 in M2)
+ *   1. Configures UART (115200 @ 25 MHz) & prints "[BOOT] "
+ *   2. Waits for DDR3 init
+ *   3. Loads PNFW Stage-2 control firmware from SPI flash -> DDR3
+ *   4. Verifies FNV-1a checksum, issues fence.i, and jumps to DDR3 XIP entry */
 
 #include <stdint.h>
 

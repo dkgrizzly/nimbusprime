@@ -43,32 +43,50 @@ module nimbus_vga #(
 );
 
     // -------------------------------------------------------------------------
-    // Dual-Port 40 KB VRAM (10240 x 32-bit, 4 byte-wide BRAM lanes = 20x RAMB16)
+    // Dual-Port 40 KB VRAM (8192 + 2048 dwords = 20 x 18 Kb BSRAM, 0 rounding waste)
     // -------------------------------------------------------------------------
-    (* ram_style = "block" *) reg [7:0] vram0 [0:10239];
-    (* ram_style = "block" *) reg [7:0] vram1 [0:10239];
-    (* ram_style = "block" *) reg [7:0] vram2 [0:10239];
-    (* ram_style = "block" *) reg [7:0] vram3 [0:10239];
+    (* ram_style = "block" *) reg [7:0] vram0_lo [0:8191];
+    (* ram_style = "block" *) reg [7:0] vram1_lo [0:8191];
+    (* ram_style = "block" *) reg [7:0] vram2_lo [0:8191];
+    (* ram_style = "block" *) reg [7:0] vram3_lo [0:8191];
+
+    (* ram_style = "block" *) reg [7:0] vram0_hi [0:2047];
+    (* ram_style = "block" *) reg [7:0] vram1_hi [0:2047];
+    (* ram_style = "block" *) reg [7:0] vram2_hi [0:2047];
+    (* ram_style = "block" *) reg [7:0] vram3_hi [0:2047];
 
     reg  [13:0] pa_addr;
     reg  [3:0]  pa_we;
     reg  [31:0] pa_wdata;
-    reg  [7:0]  pa_r0, pa_r1, pa_r2, pa_r3;
-    wire [31:0] pa_rdata = {pa_r0, pa_r1, pa_r2, pa_r3};
+    reg         pa_hi_q;
+    reg  [7:0]  pa_r0_lo, pa_r1_lo, pa_r2_lo, pa_r3_lo;
+    reg  [7:0]  pa_r0_hi, pa_r1_hi, pa_r2_hi, pa_r3_hi;
+    wire [31:0] pa_rdata = pa_hi_q
+                           ? {pa_r0_hi, pa_r1_hi, pa_r2_hi, pa_r3_hi}
+                           : {pa_r0_lo, pa_r1_lo, pa_r2_lo, pa_r3_lo};
 
     wire [13:0] pb_addr;
-    reg  [31:0] pb_rdata;
+    reg         pb_hi_q;
+    reg  [31:0] pb_rdata_lo, pb_rdata_hi;
+    wire [31:0] pb_rdata = pb_hi_q ? pb_rdata_hi : pb_rdata_lo;
 
-    // NO_CHANGE mode on Port A avoids Spartan-6 EN148 async-clock READ_FIRST BRAM errata
+    // NO_CHANGE mode on Port A
     always @(posedge clk_cpu) begin
-        if (pa_we[3]) vram0[pa_addr] <= pa_wdata[31:24]; else pa_r0 <= vram0[pa_addr];
-        if (pa_we[2]) vram1[pa_addr] <= pa_wdata[23:16]; else pa_r1 <= vram1[pa_addr];
-        if (pa_we[1]) vram2[pa_addr] <= pa_wdata[15:8];  else pa_r2 <= vram2[pa_addr];
-        if (pa_we[0]) vram3[pa_addr] <= pa_wdata[7:0];   else pa_r3 <= vram3[pa_addr];
+        pa_hi_q <= pa_addr[13];
+        if (!pa_addr[13] && pa_we[3]) vram0_lo[pa_addr[12:0]] <= pa_wdata[31:24]; else pa_r0_lo <= vram0_lo[pa_addr[12:0]];
+        if (!pa_addr[13] && pa_we[2]) vram1_lo[pa_addr[12:0]] <= pa_wdata[23:16]; else pa_r1_lo <= vram1_lo[pa_addr[12:0]];
+        if (!pa_addr[13] && pa_we[1]) vram2_lo[pa_addr[12:0]] <= pa_wdata[15:8];  else pa_r2_lo <= vram2_lo[pa_addr[12:0]];
+        if (!pa_addr[13] && pa_we[0]) vram3_lo[pa_addr[12:0]] <= pa_wdata[7:0];   else pa_r3_lo <= vram3_lo[pa_addr[12:0]];
+        if ( pa_addr[13] && pa_we[3]) vram0_hi[pa_addr[10:0]] <= pa_wdata[31:24]; else pa_r0_hi <= vram0_hi[pa_addr[10:0]];
+        if ( pa_addr[13] && pa_we[2]) vram1_hi[pa_addr[10:0]] <= pa_wdata[23:16]; else pa_r1_hi <= vram1_hi[pa_addr[10:0]];
+        if ( pa_addr[13] && pa_we[1]) vram2_hi[pa_addr[10:0]] <= pa_wdata[15:8];  else pa_r2_hi <= vram2_hi[pa_addr[10:0]];
+        if ( pa_addr[13] && pa_we[0]) vram3_hi[pa_addr[10:0]] <= pa_wdata[7:0];   else pa_r3_hi <= vram3_hi[pa_addr[10:0]];
     end
 
     always @(posedge pix_clk) begin
-        pb_rdata <= {vram0[pb_addr], vram1[pb_addr], vram2[pb_addr], vram3[pb_addr]};
+        pb_hi_q     <= pb_addr[13];
+        pb_rdata_lo <= {vram0_lo[pb_addr[12:0]], vram1_lo[pb_addr[12:0]], vram2_lo[pb_addr[12:0]], vram3_lo[pb_addr[12:0]]};
+        pb_rdata_hi <= {vram0_hi[pb_addr[10:0]], vram1_hi[pb_addr[10:0]], vram2_hi[pb_addr[10:0]], vram3_hi[pb_addr[10:0]]};
     end
 
     // -------------------------------------------------------------------------

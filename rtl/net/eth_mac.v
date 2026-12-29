@@ -68,7 +68,6 @@ module eth_mac #(
     wire mdio_oe;
     wire mdio_i;
 
-`ifdef SIMULATION
     assign rx_clk   = eth_rxc;
     assign tx_clk   = (SUPPORT_GMII != 0 && ctrl_gmii_en) ? eth_gtx_clk_in : eth_txc;
     assign eth_gtx_clk_out = (SUPPORT_GMII != 0 && ctrl_gmii_en) ? ~tx_clk : 1'b0;
@@ -80,50 +79,6 @@ module eth_mac #(
 `else
     assign eth_mdio = mdio_oe ? mdio_o : 1'bz;
     assign mdio_i   = eth_mdio;
-`endif
-`else
-    wire rxc_ibuf;
-    wire txc_ibuf;
-    IBUF u_ibuf_rxc (.I(eth_rxc), .O(rxc_ibuf));
-    BUFG u_bufg_rxc (.I(rxc_ibuf), .O(rx_clk));
-    IBUF u_ibuf_txc (.I(eth_txc), .O(txc_ibuf));
-
-    generate
-        if (SUPPORT_GMII != 0) begin : gen_gmii_txclk
-            BUFGMUX #(
-                .CLK_SEL_TYPE ("ASYNC")
-            ) u_txclk_mux (
-                .I0 (txc_ibuf),
-                .I1 (eth_gtx_clk_in),
-                .S  (ctrl_gmii_en),
-                .O  (tx_clk)
-            );
-            ODDR2 #(
-                .DDR_ALIGNMENT ("NONE"),
-                .INIT          (1'b0),
-                .SRTYPE        ("SYNC")
-            ) u_oddr_gtx (
-                .Q  (eth_gtx_clk_out),
-                .C0 (tx_clk),
-                .C1 (~tx_clk),
-                .CE (ctrl_gmii_en),
-                .D0 (1'b0),
-                .D1 (1'b1),
-                .R  (1'b0),
-                .S  (1'b0)
-            );
-        end else begin : gen_mii_only_txclk
-            BUFG u_bufg_txc (.I(txc_ibuf), .O(tx_clk));
-            assign eth_gtx_clk_out = 1'b0;
-        end
-    endgenerate
-
-    IOBUF u_iobuf_mdio (
-        .I  (mdio_o),
-        .O  (mdio_i),
-        .T  (!mdio_oe),
-        .IO (eth_mdio)
-    );
 `endif
 
     // -------------------------------------------------------------------------
@@ -492,7 +447,7 @@ module eth_mac #(
         for (r = 0; r < RX_SLOTS; r = r + 1) begin : gen_rx_bram
             wire       rx_slot_we = rx_we_pulse && rx_slot_oh_rx[r];
             wire [7:0] rx_doa_unused;
-            dp_bram_8x32 u_rx_bram (
+            dp_bram_8x32 #(.PORTA_WR(1)) u_rx_bram (
                 .clk_a  (rx_clk),
                 .en_a   (rx_slot_we),
                 .we_a   (rx_slot_we),
@@ -789,7 +744,7 @@ module eth_mac #(
             wire        tx_slot_sel = (TX_RING_BITS == 0) ? 1'b1 : (tx_wr_slot == T_IDX);
             wire        tx_slot_we  = cpu_tx_we_now && tx_ready_sys && tx_slot_sel;
             wire [31:0] tx_dob_unused;
-            dp_bram_8x32 u_tx_bram (
+            dp_bram_8x32 #(.PORTA_WR(0)) u_tx_bram (
                 .clk_a  (tx_clk),
                 .en_a   (1'b1),
                 .we_a   (1'b0),

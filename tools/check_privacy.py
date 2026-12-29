@@ -9,7 +9,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {"build", "obj_dir", ".git", "__pycache__"}
 CHECK_EXTS = {
-    ".v", ".vh", ".sv", ".c", ".h", ".S", ".cpp", ".hpp", ".py", ".sh", ".md", ".ucf", ".ld", ""
+    ".v", ".vh", ".sv", ".c", ".h", ".S", ".cpp", ".hpp", ".py", ".sh", ".md", ".cst", ".sdc", ".tcl", ".ld", ""
 }
 
 FORBIDDEN_RE = [
