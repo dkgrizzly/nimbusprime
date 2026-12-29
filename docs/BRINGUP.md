@@ -17,11 +17,12 @@ That step extracts `build/nimbus_v132f.rom`, `build/nimbus_v131a.rom`, `build/ni
 ## 2. Building & Packaging (`gw_sh` + `mk_flash_tp20k.py`)
 
 ```sh
-# 1. Build full SoC bitstream (18.000 MHz SoC, 1280x1024@60 HDMI, 8087 FPU off by default)
+# 1. Build full SoC bitstream (18.000 MHz SoC, 640x512@60 HDMI, 8087 FPU off by default)
 make bit-tp20k
 
 # Optional flags:
-#   VIDEO_MODE=1   -> 1280x720@60 HDMI fallback (74.250 MHz pixel clock)
+#   VIDEO_MODE=0   -> 1280x1024@60 HDMI (108.000 MHz pixel clock)
+#   VIDEO_MODE=1   -> 1280x720@60 HDMI (74.250 MHz pixel clock)
 #   ENABLE_FPU=1   -> Compile-time 8087 FPU enable
 
 # 2. Build Stage-2 control firmware (ctrl.bin) and pack W25Q32 partitions:
@@ -55,12 +56,12 @@ Note on Tang Primer 20K Dock BL702 USB-JTAG bridges: the onboard BL702 enters ex
 openFPGALoader -b tangprimer20k --freq 1500000 -m build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs
 ```
 
-Stage-1 bootloader (`fw/boot/boot.c`, `1,848 / 2,048 B`) probes SPI flash via the SoC's `3.0 MHz` hardware SPI master (`clk_div=2` in `fw/ctrl/spi_flash.c`) and exposes a checksummed `BOOT`/`FLSH` UART rescue protocol (`115200 8N1`) whenever `0x1C0000` does not hold a valid `PNFW` image, enabling reliable SPI partition programming and verification (`FOK`). If your JTAG probe writes SPI flash cleanly, `make flash-tp20k` programs all partitions in sequence:
+Stage-1 bootloader (`fw/boot/boot.c`, `1,916 / 2,048 B`) probes SPI flash via the SoC's `3.0 MHz` hardware SPI master (`clk_div=2` in `fw/ctrl/spi_flash.c`) and exposes a checksummed `BOOT`/`FLSH` UART rescue protocol (`115200 8N1`). It enters rescue mode automatically whenever `0x1C0000` does not hold a valid `PNFW` image, or on demand when `'!'` is sent during the ~400 ms rescue window after `J=...` (skipped in Verilator). Stage-2 control firmware also supports Ethernet TFTP self-flashing to `0x1C0000` with FNV-1a readback verification (push any filename starting with `pnfw`, e.g. `pnfw.bin`). If your JTAG probe writes SPI flash cleanly, `make flash-tp20k` programs all partitions in sequence:
 
 | Offset | Size | File | Contents |
 | :--- | :--- | :--- | :--- |
-| `0x000000` | `~887 KB` | `nimbusprime_tp20k.fs` | GW2A-18C FPGA bitstream (`-f --skip-reset`) |
-| `0x1C0000` | `~50 KB` | `build/pnfw.bin` | `PNFW` 16 B header + `ctrl.bin` (`--external-flash -o 0x1C0000`) |
+| `0x000000` | `~907 KB` | `nimbusprime_tp20k.fs` | GW2A-18C FPGA bitstream (`-f --skip-reset`) |
+| `0x1C0000` | `~51 KB` | `build/pnfw.bin` | `PNFW` 16 B header + `ctrl.bin` (`--external-flash -o 0x1C0000`) |
 | `0x300000` | `~196 KB` | `build/pnrm.bin` | `PNRM` 1..4 × 64 KB RM Nimbus BIOS slots (if present) |
 | `0x380000` | `44 B` | `build/pncf.bin` | `PNCF` default checksummed `ER59256` NVRAM + settings |
 
@@ -87,7 +88,10 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
    [SPI] Loaded BIOS slot 0 (v1.32f)
    [SD] ...                            (scans Core TF slot if card inserted)
    [NET] PHY addr=00000001 ID=0x0000001C, waiting for link
-   [USB] ...                           (USB3317 ULPI port scan)
+   [USB] PHY=0424:0006 dbg=01 rx=00
+   [USB] Root HS (480M) attach       (or: FS (12M) attach)
+   [USB] <VIDPID> cfg=01 tot=...
+   [USB] <VIDPID> Kbd Mouse
    [BOOT] RM Nimbus PC-186 released from reset!
    [NET] Link UP, settling...
    [NET] DHCP IP <board-ip> (TFTP:69 HTTP:80 SIOB:6186)
@@ -110,7 +114,7 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
 - `btn_n[1..4]` (`T3`, `T2`, `D7`, `C7`, `LVCMOS15`): OSD / user trigger (`S1..S4`).
 
 ### Peripherals
-1. **HDMI:** `1280×1024@60` (`VIDEO_MODE=0`) or `1280×720@60` (`VIDEO_MODE=1`) TMDS video + `80×25` OSD overlay.
+1. **HDMI:** `640×512@60` (`VIDEO_MODE=2`, default), `1280×1024@60` (`VIDEO_MODE=0`), or `1280×720@60` (`VIDEO_MODE=1`) TMDS video + `80×25` OSD overlay.
 2. **Core MicroSD Slot (`SPI`):** Format a card FAT16 or FAT32 and place files in the root directory:
    - `DRVA.IMG` (mounted on Floppy `A:`, up to `720 KB`)
    - `DRVB.IMG` (mounted on Floppy `B:`, up to `720 KB`)
@@ -119,10 +123,10 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
    - Any other `*.IMG` (`<= 720 KB`) is auto-mounted on `A:` if `DRVA.IMG` is not present.
 3. **USB-OTG Host (`USB3317` ULPI):**
    - Supply `5 V` VBUS on the Dock Type-C OTG port (or use a powered USB 2.0 hub / OTG power Y-cable if the Dock board does not source `5 V` VBUS on Type-C OTG).
-   - Supports **direct** connection of Full-Speed / Low-Speed HID devices — including composite **Logitech Unifying Receiver (`046d:c52b`)** (Interface 0 Boot Keyboard + Interface 1 Boot Mouse polled concurrently) — as well as a **USB 2.0 High-Speed Hub** (with `SPLIT` transactions for downstream LS/FS Unifying/HID devices and direct HS Mass Storage `*.IMG` scanning).
+   - Supports **direct** connection of High-Speed (`480 Mbps`), Full-Speed (`12 Mbps`), and Low-Speed HID devices — including USB HID KVM gadgets and composite **Logitech Unifying Receiver (`046d:c52b`)** (Boot Keyboard + Boot Mouse polled concurrently) — as well as a **USB 2.0 High-Speed Hub** (with `SPLIT` transactions for downstream LS/FS Unifying/HID devices and direct HS Mass Storage `*.IMG` scanning).
 4. **Ethernet (`RTL8201F` 10/100 RMII):**
    - Uses W25Q32 Unique-ID derived unicast MAC `02:4E:50:xx:xx:xx`.
-   - Obtains an IPv4 address via DHCP (with APIPA fallback), serves the HTTP control/console UI (`GET /`, `GET /status`), replies to ICMP echo (`56..1400 B`), and accepts TFTP uploads (`tools/nimbusprime_net.py` with RFC 1350 retransmit) and Z80-SIO Ch B UDP bridging:
+   - Obtains an IPv4 address via DHCP (with APIPA fallback), serves the HTTP control/console UI (`GET /`, `GET /status`), replies to ICMP echo (`56..1400 B`), and accepts TFTP uploads (`tools/nimbusprime_net.py` with RFC 1350 retransmit for `drvA.img`, `drvB.img`, `sasi.img`, `bios.rom`, and `pnfw.bin` self-flashing to `0x1C0000`) and Z80-SIO Ch B UDP bridging:
      ```sh
      python3 tools/nimbusprime_net.py --host <board-ip> put drvA.img build/nimbus_welcome_raw.img
      ```

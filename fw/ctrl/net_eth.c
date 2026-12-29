@@ -51,7 +51,7 @@ static uint32_t g_net_t_state = 0u;
 static uint32_t g_net_t_tx    = 0u;
 
 /* TFTP Upload Session State */
-enum { TFTP_TGT_NONE = 0, TFTP_TGT_DRVA = 1, TFTP_TGT_DRVB = 2, TFTP_TGT_SASI = 3, TFTP_TGT_BIOS = 4 };
+enum { TFTP_TGT_NONE = 0, TFTP_TGT_DRVA = 1, TFTP_TGT_DRVB = 2, TFTP_TGT_SASI = 3, TFTP_TGT_BIOS = 4, TFTP_TGT_PNFW = 5 };
 static uint8_t  g_tftp_tgt       = TFTP_TGT_NONE;
 static uint16_t g_tftp_blk       = 0u;
 static uint32_t g_tftp_bytes     = 0u;
@@ -437,6 +437,36 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
         }
         nmb_reset_pulse();
         uart_puts("[NET] Loaded custom BIOS via Ethernet\n");
+    } else if (tgt == TFTP_TGT_PNFW && byte_len > 16u && byte_len <= 0x3FFF0u) {
+        uint32_t magic = REG32(DDR2_STAGING + 0u);
+        uint32_t plen  = REG32(DDR2_STAGING + 4u);
+        uint32_t sum   = REG32(DDR2_STAGING + 8u);
+        uint32_t h = 0x811C9DC5u;
+        const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)(DDR2_STAGING + 16u);
+        for (uint32_t i = 0u; i < plen; ++i)
+            h = (h ^ p[i]) * 0x01000193u;
+        if (magic != 0x504E4657u || plen != (byte_len - 16u) || h != sum) {
+            uart_puts("[NET] Flashed PNFW ERR (bad hdr/sum)\n");
+            return;
+        }
+        for (uint32_t a = 0x001C0000u; a < 0x001C0000u + byte_len; a += 0x10000u)
+            spi_flash_erase_sector(a);
+        for (uint32_t off = 0u; off < byte_len; off += 256u) {
+            uint32_t chunk = byte_len - off;
+            if (chunk > 256u) chunk = 256u;
+            spi_flash_write_page(0x001C0000u + off,
+                                 (const uint8_t *)(uintptr_t)(DDR2_STAGING + off), chunk);
+        }
+        uint8_t rbuf[64];
+        uint32_t rh = 0x811C9DC5u;
+        for (uint32_t off = 0u; off < plen; off += 64u) {
+            uint32_t n = plen - off;
+            if (n > 64u) n = 64u;
+            spi_flash_read(0x001C0010u + off, rbuf, n);
+            for (uint32_t i = 0u; i < n; ++i)
+                rh = (rh ^ rbuf[i]) * 0x01000193u;
+        }
+        uart_puts((rh == sum) ? "[NET] Flashed PNFW OK\n" : "[NET] Flashed PNFW ERR\n");
     }
     kvm_osd_redraw();
 }
@@ -492,6 +522,8 @@ static void handle_tftp(const uint8_t src_mac[6], const uint8_t src_ip[4],
             g_tftp_tgt = TFTP_TGT_SASI;
         else if (str_starts(fn, fn_nul, "bios"))
             g_tftp_tgt = TFTP_TGT_BIOS;
+        else if (str_starts(fn, fn_nul, "pnfw"))
+            g_tftp_tgt = TFTP_TGT_PNFW;
         else
             g_tftp_tgt = TFTP_TGT_DRVA;
 
@@ -636,7 +668,7 @@ static void http_send_status(tcp_conn_t *c)
 {
     static const char hdr_p1[] =
         "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-        "{\"product\":\"NimbusPrime\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
+        "{\"product\":\"NimbusPrime\",\"video\":\"640x512\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
     uint8_t *out = g_tx_buf + 54u;
     uint32_t rlen = 0u;
     rlen = app_str(out, rlen, hdr_p1);

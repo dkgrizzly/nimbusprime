@@ -7,11 +7,11 @@
 ## Architecture Highlights
 
 - **Mostly-RTL RM Nimbus PC-186:** Runs the **Next186** `80186` CPU (`8.000 MHz` Bresenham-paced or `25.000 MHz` Turbo) with `ESC` (`0xD8–0xDF`) hardware **8087 FPU** intercept, `pcb186` (hardware `DMA0`/`DMA1`, `2 MHz` Timers 0–2, ICU), port `$0080` RAM banking (`1 MB` / `1.5 MB` DDR3 + `4 KB` L1 cache + `64 KB` BIOS ROM in DDR3), **Video Gate Array (`$0000–$002F`)** with `40 KB` dual-port BSRAM VRAM, **IBM Mode Utility Board (PN 20162, `$0030–$003F`)** with synchronous NMI traps and `PCF8573` RTC, **AY-3-8910 PSG**, **Z80-SIO/2**, **6522 VIA**, quadrature mouse/joysticks, `8031` IPC + `ER59256` NVRAM, `$0092` cascade IRQ controller, and `WD2793` FDC / `SASI` host front-ends.
-- **Native HDMI Output (`dvi_tx_gowin.v`):** Drives the Dock HDMI connector via Gowin `OSER10` + `TLVDS_OBUF` (`1280×1024@60` at `108/540 MHz` or `1280×720@60` at `74.25/371.25 MHz`) with `80×25` hardware OSD overlay.
-- **Hazard3 RV32IC Control Plane (DDR3-XIP):** Stage-1 bootloader in `8 KB` BSRAM (`boot_sram`) initializes `128 MB` DDR3 and executes Stage-2 control firmware via a `4 KB` `icache_xip`:
+- **Native HDMI Output (`dvi_tx_gowin.v`):** Drives the Dock HDMI connector via Gowin `OSER10` + `TLVDS_OBUF` (`640×512@60` default at `27/135 MHz` with `640×500` active Nimbus centered via 6 px top/bottom borders, `1280×1024@60` at `108/540 MHz`, or `1280×720@60` at `74.25/371.25 MHz`) with `80×25` hardware OSD overlay.
+- **Hazard3 RV32IC Control Plane (DDR3-XIP):** Stage-1 bootloader in `2 KB` BSRAM (`boot_sram`) initializes `128 MB` DDR3 and executes Stage-2 control firmware via a `4 KB` `icache_xip`:
   - `64 MB` DDR3 SASI RAMDisk (`2×32 MB` LUN 0/1 FAT16 default or `1×64 MB` LUN 0)
   - Clean-room 80-bit IEEE-754 **Intel 8087 FPU** engine
-  - **USB-OTG Host (`USB3317` ULPI @ 60 MHz):** Supports **direct Full-Speed connection** of composite HID devices such as a **Logitech Unifying Receiver** (`046d:c52b` Boot Keyboard + Boot Mouse) as well as **High-Speed/Full-Speed USB 2.0 Hubs** (with FAT16/FAT32 MSC `.img` loading and HID peripherals)
+  - **USB-OTG Host (`USB3317` ULPI @ 60 MHz):** Supports **direct High-Speed (`480 Mbps`) and Full-Speed (`12 Mbps`)** composite HID devices (such as USB HID gadgets/KVMs and a **Logitech Unifying Receiver** `046d:c52b` Boot Keyboard + Boot Mouse) as well as **High-Speed/Full-Speed USB 2.0 Hubs** (with FAT16/FAT32 MSC `.img` loading and HID peripherals)
   - **MicroSD Slot (Core Board):** SPI-mode FAT16/FAT32 `.img`/`.rom` mounting
   - **Ethernet (`RTL8201F` 10/100 RMII + MDIO):** DHCP/APIPA, built-in HTTP `xterm.js` web serial console, TFTP/HTTP image loading, and `Z80-SIO` Ch B UDP bridge
   - **Audio (`PT8211` DAC + `LPA4809` PA):** Stereo 16-bit DAC output to the Dock 3.5 mm jack

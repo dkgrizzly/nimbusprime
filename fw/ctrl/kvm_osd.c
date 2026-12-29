@@ -109,7 +109,7 @@ void kvm_osd_redraw(void)
             osd_put_cell(r, c, ' ', (r == 4u) ? hdr : bg);
     }
 
-    osd_puts_at(4u, 12u, "PanoNimbus PC-186 Control OSD (1280x1024 DVI-I/VGA)", hdr);
+    osd_puts_at(4u, 12u, "NimbusPrime PC-186 Control OSD (640x512 HDMI)", hdr);
 
     osd_puts_at(6u, 12u, "Board : ", bg);
     osd_puts_at(6u, 20u, "Tang Primer 20K Dock (GW2A-18C)", hi);

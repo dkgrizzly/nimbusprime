@@ -68,6 +68,7 @@ module dvi_tx_gowin (
     input  wire       pix_clk,
     input  wire       clk_tmds_5x,
     input  wire       rst_n,
+    input  wire       rst_oser_n,
 
     input  wire       hsync_in,
     input  wire       vsync_in,
@@ -144,7 +145,7 @@ module dvi_tx_gowin (
         .D9    (1'b0),
         .PCLK  (pix_clk),
         .FCLK  (clk_tmds_5x),
-        .RESET (~rst_n)
+        .RESET (~rst_oser_n)
     );
 
     TLVDS_OBUF u_obuf_clk (
@@ -174,7 +175,7 @@ module dvi_tx_gowin (
                 .D9    (tmds_ch[i][9]),
                 .PCLK  (pix_clk),
                 .FCLK  (clk_tmds_5x),
-                .RESET (~rst_n)
+                .RESET (~rst_oser_n)
             );
             TLVDS_OBUF u_obuf_d (
                 .I  (ser_d),

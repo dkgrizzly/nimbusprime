@@ -71,7 +71,7 @@ module budget_probe_top (
     assign ddr_addr[13] = 1'b0;
 
     wire clk_150_u, clk_25, pix_clk, clk_tmds_5x;
-    wire pll_locked, rst_n, rst_pix_n;
+    wire pll_locked, rst_n, rst_pix_n, rst_hdmi_n;
 
     tp20k_clock_reset #(.VIDEO_MODE(0)) u_clk_rst (
         .clk_27      (clk_27),
@@ -83,6 +83,7 @@ module budget_probe_top (
         .pll_locked  (pll_locked),
         .rst_soc_n   (rst_n),
         .rst_pix_n   (rst_pix_n),
+        .rst_hdmi_n  (rst_hdmi_n),
         .phy_rst_n   (phy_rst_n)
     );
 
@@ -577,7 +578,7 @@ module budget_probe_top (
     assign pa_en = 1'b1;
 
     dvi_tx_gowin u_dvi_tx (
-        .pix_clk(pix_clk), .clk_tmds_5x(clk_tmds_5x), .rst_n(rst_pix_n),
+        .pix_clk(pix_clk), .clk_tmds_5x(clk_tmds_5x), .rst_n(rst_pix_n), .rst_oser_n(rst_hdmi_n),
         .hsync_in(vid_hsync), .vsync_in(vid_vsync), .de_in(vid_de),
         .r_in(vid_r), .g_in(vid_g), .b_in(vid_b),
         .tmds_clk_p(tmds_clk_p), .tmds_clk_n(tmds_clk_n),

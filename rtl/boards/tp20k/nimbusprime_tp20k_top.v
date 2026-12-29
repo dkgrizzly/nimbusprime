@@ -72,7 +72,9 @@ module nimbusprime_tp20k_top (
     inout  wire [1:0]  ddr_dqs_n
 );
 
-`ifdef VIDEO_MODE_720P
+`ifdef VIDEO_MODE_640X512
+    localparam integer VIDEO_MODE_CFG = 2;
+`elsif VIDEO_MODE_720P
     localparam integer VIDEO_MODE_CFG = 1;
 `else
     localparam integer VIDEO_MODE_CFG = 0;
@@ -93,7 +95,7 @@ module nimbusprime_tp20k_top (
     wire btn_user_n = &btn_n[4:1];
 
     wire clk_150_u, clk_25, pix_clk, clk_tmds_5x;
-    wire pll_locked, rst_n, rst_pix_n;
+    wire pll_locked, rst_n, rst_pix_n, rst_hdmi_n;
 
     tp20k_clock_reset #(
         .VIDEO_MODE (VIDEO_MODE_CFG)
@@ -107,6 +109,7 @@ module nimbusprime_tp20k_top (
         .pll_locked  (pll_locked),
         .rst_soc_n   (rst_n),
         .rst_pix_n   (rst_pix_n),
+        .rst_hdmi_n  (rst_hdmi_n),
         .phy_rst_n   (phy_rst_n)
     );
 
@@ -219,12 +222,61 @@ module nimbusprime_tp20k_top (
     wire [15:0] dbg_cs_u, dbg_ip_u;
     wire        dbg_halt_u, dbg_cpu_hold_rst_u;
 
+    // 1:1 rPLL on ulpi_clk (T15 = RPLL1_T_in) to eliminate generic routing skew
+    wire ulpi_clk_int;
+`ifdef SIMULATION
+    assign ulpi_clk_int = ulpi_clk;
+`else
+    wire ulpi_pll_lock_u, ulpi_pll_clk_u, ulpi_pll_clkd_u, ulpi_pll_clkd3_u;
+    rPLL #(
+        .FCLKIN         ("60"),
+        .DYN_IDIV_SEL   ("false"),
+        .IDIV_SEL       (0),
+        .DYN_FBDIV_SEL  ("false"),
+        .FBDIV_SEL      (0),
+        .DYN_ODIV_SEL   ("false"),
+        .ODIV_SEL       (16),
+        .PSDA_SEL       ("1110"),
+        .DYN_DA_EN      ("false"),
+        .DUTYDA_SEL     ("1000"),
+        .CLKOUT_FT_DIR  (1'b1),
+        .CLKOUTP_FT_DIR (1'b1),
+        .CLKOUT_DLY_STEP(0),
+        .CLKOUTP_DLY_STEP(0),
+        .CLKFB_SEL      ("internal"),
+        .CLKOUT_BYPASS  ("false"),
+        .CLKOUTP_BYPASS ("false"),
+        .CLKOUTD_BYPASS ("false"),
+        .DYN_SDIV_SEL   (2),
+        .CLKOUTD_SRC    ("CLKOUT"),
+        .CLKOUTD3_SRC   ("CLKOUT"),
+        .DEVICE         ("GW2A-18C")
+    ) u_pll_ulpi (
+        .CLKOUT   (ulpi_pll_clk_u),
+        .CLKOUTP  (ulpi_clk_int),
+        .CLKOUTD  (ulpi_pll_clkd_u),
+        .CLKOUTD3 (ulpi_pll_clkd3_u),
+        .LOCK     (ulpi_pll_lock_u),
+        .CLKIN    (ulpi_clk),
+        .CLKFB    (1'b0),
+        .FBDSEL   (6'd0),
+        .IDSEL    (6'd0),
+        .ODSEL    (6'd0),
+        .DUTYDA   (4'd0),
+        .PSDA     (4'd0),
+        .FDLY     (4'd0),
+        .RESET    (~phy_rst_n),
+        .RESET_P  (1'b0)
+    );
+`endif
+
     nimbusprime_soc #(
         .BOOT_HEX       ("build/boot.hex"),
         .BOOT_ADDR_BITS (9),
         .ENABLE_FPU     (FPU_EN_CFG),
         .SIM_FAST_CHIRP (0),
-        .SOC_CLK_MHZ    (18)
+        .SOC_CLK_MHZ    (18),
+        .VIDEO_MODE     (VIDEO_MODE_CFG)
     ) u_soc (
         .clk_25           (clk_25),
         .rst_n            (rst_n),
@@ -264,7 +316,7 @@ module nimbusprime_tp20k_top (
         .eth_rxd          (eth_rxd),
         .eth_txen         (eth_txen),
         .eth_txd          (eth_txd),
-        .ulpi_clk         (ulpi_clk),
+        .ulpi_clk         (ulpi_clk_int),
         .ulpi_dir         (ulpi_dir),
         .ulpi_nxt         (ulpi_nxt),
         .ulpi_stp         (ulpi_stp),
@@ -290,6 +342,7 @@ module nimbusprime_tp20k_top (
         .pix_clk     (pix_clk),
         .clk_tmds_5x (clk_tmds_5x),
         .rst_n       (rst_pix_n),
+        .rst_oser_n  (rst_hdmi_n),
         .hsync_in    (vid_hsync),
         .vsync_in    (vid_vsync),
         .de_in       (vid_de),

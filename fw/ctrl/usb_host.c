@@ -25,7 +25,8 @@ typedef struct {
     uint8_t  dt;
 } usb_hid_dev_t;
 
-static uint8_t       g_root_hs       = 0u;
+static uint8_t       g_usb_fsm_inited = 0u;
+static uint8_t       g_root_hs        = 0u;
 static uint8_t       g_hub_addr      = 0u;
 static uint8_t       g_msc_addr      = 0u;
 static uint8_t       g_msc_ep_in     = 1u;
@@ -76,6 +77,23 @@ static int ulpi_phy_rd(uint8_t addr)
     if (ulpi_wait(5000u) != 0)
         return -1;
     return (int)(USB_PHY & 0xFFu);
+}
+
+static void uart_puthex8(uint8_t v)
+{
+    static const char hex[16] = "0123456789ABCDEF";
+    uart_putc(hex[(v >> 4) & 0xFu]);
+    uart_putc(hex[v & 0xFu]);
+}
+
+static uint8_t ulpi_read_linestate(int *dbg_out)
+{
+    int dbg = ulpi_phy_rd(0x15u);
+    if (dbg_out)
+        *dbg_out = dbg;
+    uint8_t dbg_ls  = (dbg >= 0) ? (uint8_t)(dbg & 3u) : 0u;
+    uint8_t stat_ls = (uint8_t)((USB_STAT >> 1) & 3u);
+    return dbg_ls ? dbg_ls : stat_ls;
 }
 
 static void ulpi_wr_tx(const uint8_t *buf, uint32_t len)
@@ -185,8 +203,25 @@ static int usb_ctrl_ep0(uint8_t addr, uint8_t ep0_mps, uint8_t use_split, uint8_
             }
         }
     } else {
-        uint32_t st = ulpi_tx_pkt(addr, 0u, PID_SETUP, 8u, 0u, 1u, 0u, 0u);
-        if (stat_pid(st) != PID_ACK) {
+        uint32_t st = 0u;
+        int ok = 0;
+        for (int sr = 0; sr < 3; ++sr) {
+            ulpi_wr_tx(setup, 8u);
+            st = ulpi_tx_pkt(addr, 0u, PID_SETUP, 8u, 0u, 1u, 0u, 0u);
+            if (stat_pid(st) == PID_ACK) {
+                ok = 1;
+                break;
+            }
+            uart_puts("[USB]  SETUP fail st=");
+            uart_puthex(st);
+            uart_puts(" phy=");
+            uart_puthex(USB_PHY);
+            uart_puts(" raw=");
+            uart_puthex(USB_RX_BUF(0u));
+            uart_puts("\n");
+            delay_us(500u);
+        }
+        if (!ok) {
             ulpi_set_ls_pre(0u);
             return -1;
         }
@@ -223,7 +258,7 @@ static int usb_ctrl_ep0(uint8_t addr, uint8_t ep0_mps, uint8_t use_split, uint8_
                     delay_us(200u);
                 }
             } else {
-                for (int r = 0; r < 64; ++r) {
+                for (int r = 0; r < 256; ++r) {
                     st = ulpi_tx_pkt(addr, 0u, PID_IN, 0u, dt, 0u, 1u, 0u);
                     p = stat_pid(st);
                     if (p == PID_DATA0 || p == PID_DATA1)
@@ -236,6 +271,17 @@ static int usb_ctrl_ep0(uint8_t addr, uint8_t ep0_mps, uint8_t use_split, uint8_
                 }
             }
             if (p != PID_DATA0 && p != PID_DATA1) {
+                if (!use_split) {
+                    uart_puts("[USB]  IN fail p=");
+                    uart_puthex8(p);
+                    uart_puts(" st=");
+                    uart_puthex(st);
+                    uart_puts(" phy=");
+                    uart_puthex(USB_PHY);
+                    uart_puts(" raw=");
+                    uart_puthex(USB_RX_BUF(0u));
+                    uart_puts("\n");
+                }
                 ulpi_set_ls_pre(0u);
                 return -1;
             }
@@ -262,7 +308,8 @@ static int usb_ctrl_ep0(uint8_t addr, uint8_t ep0_mps, uint8_t use_split, uint8_
         } else {
             for (int r = 0; r < 16; ++r) {
                 uint32_t st = ulpi_tx_pkt(addr, 0u, PID_OUT, 0u, 1u, 1u, 0u, 0u);
-                if (stat_pid(st) == PID_ACK)
+                uint8_t p = stat_pid(st);
+                if (p == PID_ACK || p == PID_NYET)
                     break;
                 delay_us(100u);
             }
@@ -286,7 +333,7 @@ static int usb_ctrl_ep0(uint8_t addr, uint8_t ep0_mps, uint8_t use_split, uint8_
                 delay_us(200u);
             }
         } else {
-            for (int r = 0; r < 64; ++r) {
+            for (int r = 0; r < 256; ++r) {
                 uint32_t st = ulpi_tx_pkt(addr, 0u, PID_IN, 0u, 1u, 0u, 1u, 0u);
                 uint8_t p = stat_pid(st);
                 if (p == PID_DATA1 || p == PID_DATA0)
@@ -424,21 +471,35 @@ int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
 static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_split,
                                    uint8_t port, uint8_t is_ls, uint16_t vid, uint16_t pid)
 {
-    uint8_t cfg[256];
-    if (usb_ctrl_ep0(addr, ep0_mps, use_split, port, is_ls, 0x00u, 0x09u, 1u, 0u, 0, 0u) < 0)
-        return;
-
+    uint8_t cfg[512];
     int got = usb_ctrl_ep0(addr, ep0_mps, use_split, port, is_ls, 0x80u, 0x06u, 0x0200u, 0u, cfg, 9u);
-    if (got < 9)
+    if (got < 9) {
+        uart_puts("[USB] cfg9 fail\n");
         return;
-    uint16_t tot = rd16(cfg + 2);
+    }
+    uint8_t  cfg_val = cfg[5] ? cfg[5] : 1u;
+    uint16_t tot     = rd16(cfg + 2);
     if (tot > (uint16_t)sizeof(cfg))
         tot = (uint16_t)sizeof(cfg);
     if (tot > 9u) {
         got = usb_ctrl_ep0(addr, ep0_mps, use_split, port, is_ls, 0x80u, 0x06u, 0x0200u, 0u, cfg, tot);
-        if (got < 9)
+        if (got < 9) {
+            uart_puts("[USB] cfg full fail\n");
             return;
+        }
     }
+    if (usb_ctrl_ep0(addr, ep0_mps, use_split, port, is_ls, 0x00u, 0x09u, cfg_val, 0u, 0, 0u) < 0) {
+        uart_puts("[USB] set_cfg fail\n");
+        return;
+    }
+
+    uart_puts("[USB] ");
+    uart_puthex(((uint32_t)vid << 16) | pid);
+    uart_puts(" cfg=");
+    uart_puthex8(cfg_val);
+    uart_puts(" tot=");
+    uart_puthex((uint32_t)tot);
+    uart_puts("\n");
 
     uint8_t  cur_if   = 0u, cur_cls = 0u, cur_sub = 0u, cur_proto = 0u;
     uint8_t  msc_in   = 0u, msc_out = 0u;
@@ -456,12 +517,26 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
             cur_cls   = cfg[off + 5u];
             cur_sub   = cfg[off + 6u];
             cur_proto = cfg[off + 7u];
+            uart_puts("[USB]  IF=");
+            uart_puthex8(cur_if);
+            uart_puts(" c=");
+            uart_puthex8(cur_cls);
+            uart_puts(" s=");
+            uart_puthex8(cur_sub);
+            uart_puts(" p=");
+            uart_puthex8(cur_proto);
+            uart_puts("\n");
         } else if (dtype == 0x05u && dlen >= 7u) {
             uint8_t  ep_addr = cfg[off + 2u];
             uint8_t  ep_attr = cfg[off + 3u] & 3u;
             uint16_t ep_mps  = rd16(cfg + off + 4u);
 
             if (cur_cls == 0x03u && (ep_addr & 0x80u) != 0u && ep_attr == 3u) {
+                uart_puts("[USB]   HID EP=");
+                uart_puthex8(ep_addr);
+                uart_puts(" mps=");
+                uart_puthex8((uint8_t)(ep_mps & 0xFFu));
+                uart_puts("\n");
                 if (cur_sub == 1u && cur_proto == 1u && !g_kbd.valid) {
                     g_kbd.valid     = 1u;
                     g_kbd.addr      = addr;
@@ -548,19 +623,31 @@ static void usb_enum_leaf(uint8_t new_addr, uint8_t use_split, uint8_t port, uin
     usb_configure_and_bind(new_addr, ep0_mps, use_split, port, is_ls, vid, pid);
 }
 
-static void usb_enum_root(uint8_t is_ls)
+static int usb_enum_root(uint8_t is_ls)
 {
     uint8_t desc[18];
-    if (usb_ctrl_ep0(0u, 8u, 0u, 0u, is_ls, 0x80u, 0x06u, 0x0100u, 0u, desc, 8u) < 8)
-        return;
+    if (usb_ctrl_ep0(0u, 8u, 0u, 0u, is_ls, 0x80u, 0x06u, 0x0100u, 0u, desc, 8u) < 8) {
+        uart_puts("[USB] Enum fail: dev8 st=");
+        uart_puthex(USB_STAT);
+        uart_puts("\n");
+        return -1;
+    }
     uint8_t ep0_mps = (desc[7] >= 8u) ? desc[7] : 8u;
 
-    if (usb_ctrl_ep0(0u, ep0_mps, 0u, 0u, is_ls, 0x00u, 0x05u, 1u, 0u, 0, 0u) < 0)
-        return;
-    delay_us(5000u);
+    if (usb_ctrl_ep0(0u, ep0_mps, 0u, 0u, is_ls, 0x00u, 0x05u, 1u, 0u, 0, 0u) < 0) {
+        uart_puts("[USB] Enum fail: setaddr st=");
+        uart_puthex(USB_STAT);
+        uart_puts("\n");
+        return -1;
+    }
+    delay_us(10000u);
 
-    if (usb_ctrl_ep0(1u, ep0_mps, 0u, 0u, is_ls, 0x80u, 0x06u, 0x0100u, 0u, desc, 18u) < 18)
-        return;
+    if (usb_ctrl_ep0(1u, ep0_mps, 0u, 0u, is_ls, 0x80u, 0x06u, 0x0100u, 0u, desc, 18u) < 18) {
+        uart_puts("[USB] Enum fail: dev18 st=");
+        uart_puthex(USB_STAT);
+        uart_puts("\n");
+        return -1;
+    }
 
     uint16_t vid = rd16(desc + 8);
     uint16_t pid = rd16(desc + 10);
@@ -570,7 +657,7 @@ static void usb_enum_root(uint8_t is_ls)
         g_hub_addr     = 1u;
         g_pn.usb_is_hub = 1u;
         if (usb_ctrl_ep0(1u, ep0_mps, 0u, 0u, is_ls, 0x00u, 0x09u, 1u, 0u, 0, 0u) < 0)
-            return;
+            return -1;
 
         uint8_t hdesc[9];
         uint8_t nports = 4u;
@@ -608,6 +695,7 @@ static void usb_enum_root(uint8_t is_ls)
         g_pn.usb_is_hub = 0u;
         usb_configure_and_bind(1u, ep0_mps, 0u, 0u, is_ls, vid, pid);
     }
+    return 0;
 }
 
 void usb_host_init_and_scan(void)
@@ -630,23 +718,49 @@ void usb_host_init_and_scan(void)
     if (USB_ID != 0x554C5049u)
         return;
 
-    /* Reset ULPI PHY FSM, release PHY reset */
-    USB_CTRL = 0u;
-    delay_us(20u);
-    USB_CTRL = 1u;
-    delay_us(20u);
+    /* Reset ULPI PHY FSM only on first init so hotplug rescans keep cached u_line_st */
+    if (!g_usb_fsm_inited) {
+        USB_CTRL = 0u;
+        delay_us(20u);
+        USB_CTRL = 1u;
+        delay_us(20u);
+        g_usb_fsm_inited = 1u;
+    } else {
+        USB_CTRL = 0x01u;
+        delay_us(20u);
+    }
 
     int vid_lo = ulpi_phy_rd(0x00u);
     if (vid_lo < 0)
         return;
+    int vid_hi = ulpi_phy_rd(0x01u);
+    int pid_lo = ulpi_phy_rd(0x02u);
+    int pid_hi = ulpi_phy_rd(0x03u);
 
-    /* Enable VBUS drive & host D+/D- pulldowns, wait for attach debounce */
-    (void)ulpi_phy_wr(0x0Au, 0x26u);
+    /* Configure USB3317 FS Host Idle + VBUS drive & D+/D- pulldowns, wait for attach debounce */
+    (void)ulpi_phy_wr(0x04u, 0x45u); /* SuspendM=1, TermSelect=1, XcvrSelect=01, OpMode=00 */
+    (void)ulpi_phy_wr(0x0Au, 0x66u); /* DrvVbusExternal | DrvVbus | DmPulldown | DpPulldown */
     delay_us(20000u);
 
-    uint8_t line_st = (uint8_t)((USB_STAT >> 1) & 3u);
+    int dbg15 = 0;
+    uint8_t line_st = ulpi_read_linestate(&dbg15);
+    uint8_t rxcmd0 = (uint8_t)((USB_PHY >> 8) & 0xFFu);
+    uart_puts("[USB] PHY=");
+    uart_puthex8((vid_hi >= 0) ? (uint8_t)vid_hi : 0xFFu);
+    uart_puthex8((uint8_t)vid_lo);
+    uart_putc(':');
+    uart_puthex8((pid_hi >= 0) ? (uint8_t)pid_hi : 0xFFu);
+    uart_puthex8((pid_lo >= 0) ? (uint8_t)pid_lo : 0xFFu);
+    uart_puts(" dbg=");
+    uart_puthex8((dbg15 >= 0) ? (uint8_t)dbg15 : 0xFFu);
+    uart_puts(" rx=");
+    uart_puthex8(rxcmd0);
+    uart_puts("\n");
+
     if (line_st == 0u) {
-        uart_puts("[USB] Root port idle\n");
+        uart_puts("[USB] Root port idle (st=");
+        uart_puthex(USB_STAT);
+        uart_puts(")\n");
         return;
     }
 
@@ -663,15 +777,34 @@ void usb_host_init_and_scan(void)
         usb_enum_root(1u);
     } else {
         /* Full-Speed or High-Speed attach -> attempt HS Chirp */
+        USB_CTRL = 0x01u;
         (void)ulpi_phy_wr(0x04u, 0x50u);
-        USB_CTRL = 0x25u; /* CHIRP_GO */
-        (void)ulpi_wait(30000u);
+        USB_CTRL = 0x21u; /* CHIRP_GO without premature sof_en */
+        (void)ulpi_wait(60000u);
 
         if ((USB_STAT & (1u << 7)) != 0u) {
             USB_CTRL = 0x15u; /* HS Normal (480M) */
-            delay_us(10000u);
+            delay_us(15000u);
             g_root_hs = 1u;
             uart_puts("[USB] Root HS (480M) attach\n");
+            if (usb_enum_root(0u) != 0) {
+                uart_puts("[USB] HS enum failed, trying FS (12M)\n");
+                USB_CTRL = 0x01u;                /* Clear sof_en, hs_mode, u_hs_auto */
+                (void)ulpi_phy_wr(0x04u, 0x50u); /* True SE0 USB reset (XcvrSelect=00, TermSelect=0, OpMode=10) */
+                delay_us(20000u);
+                (void)ulpi_phy_wr(0x04u, 0x45u); /* FS Normal (SuspendM=1, OpMode=00, TermSelect=1, XcvrSelect=01) */
+                USB_CTRL = 0x05u;                /* phy_rst_n=1, sof_en=1, hs_mode=0 */
+                delay_us(25000u);
+                int fs_dbg = ulpi_phy_rd(0x15u);
+                uint8_t fs_rx = (uint8_t)((USB_PHY >> 8) & 0xFFu);
+                uart_puts("[USB] Root FS (12M) fallback dbg=");
+                uart_puthex8((fs_dbg >= 0) ? (uint8_t)fs_dbg : 0xFFu);
+                uart_puts(" rx=");
+                uart_puthex8(fs_rx);
+                uart_puts("\n");
+                g_root_hs = 0u;
+                (void)usb_enum_root(0u);
+            }
         } else {
             /* Clean fallback to Full-Speed (12M, e.g. Logitech Unifying 046d:c52b) */
             delay_us(15000u);
@@ -680,8 +813,8 @@ void usb_host_init_and_scan(void)
             delay_us(15000u);
             g_root_hs = 0u;
             uart_puts("[USB] Root FS (12M) attach\n");
+            (void)usb_enum_root(0u);
         }
-        usb_enum_root(0u);
     }
 }
 
@@ -725,19 +858,30 @@ void usb_host_poll(void)
     /* Hotplug / detach monitor (500 ms) */
     if ((uint32_t)(now - g_last_hp_us) >= 500000u) {
         g_last_hp_us = now;
-        uint8_t line_st = (uint8_t)((USB_STAT >> 1) & 3u);
-        if (g_pn.usb_ready && line_st == 0u) {
-            g_pn.usb_ready    = 0u;
-            g_pn.usb_is_hub   = 0u;
-            g_pn.usb_kbd_ok   = 0u;
-            g_pn.usb_mouse_ok = 0u;
-            g_pn.usb_msc_ok   = 0u;
-            g_kbd.valid       = 0u;
-            g_mouse.valid     = 0u;
-            uart_puts("[USB] Detached\n");
-            kvm_osd_redraw();
-            return;
-        } else if (!g_pn.usb_ready && line_st != 0u) {
+        if (g_pn.usb_ready) {
+            uint8_t detached;
+            if (g_root_hs) {
+                detached = (((USB_PHY >> 12) & 3u) == 2u) ? 1u : 0u; /* RXCMD.RxEvent == HostDisconnect */
+            } else {
+                detached = (ulpi_read_linestate(0) == 0u) ? 1u : 0u;
+            }
+            if (detached) {
+                g_pn.usb_ready    = 0u;
+                g_pn.usb_is_hub   = 0u;
+                g_pn.usb_kbd_ok   = 0u;
+                g_pn.usb_mouse_ok = 0u;
+                g_pn.usb_msc_ok   = 0u;
+                g_root_hs         = 0u;
+                g_kbd.valid       = 0u;
+                g_mouse.valid     = 0u;
+                USB_CTRL = 0x01u;
+                (void)ulpi_phy_wr(0x04u, 0x45u);
+                (void)ulpi_phy_wr(0x0Au, 0x66u);
+                uart_puts("[USB] Detached\n");
+                kvm_osd_redraw();
+                return;
+            }
+        } else if (ulpi_read_linestate(0) != 0u) {
             usb_host_init_and_scan();
             kvm_osd_redraw();
             return;

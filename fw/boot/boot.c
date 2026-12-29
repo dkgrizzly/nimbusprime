@@ -343,6 +343,13 @@ void boot_main(void)
     u_puthex(jid);
     u_putc(' ');
 
+    if (SYS_CALIB_INFO != 0x33334242u) {
+        for (uint32_t w = 0u; w < 800000u; ++w) {
+            if ((UART_STAT & 4u) == 0u && (UART_DATA & 0xFFu) == (uint32_t)'!')
+                uart_rescue();
+        }
+    }
+
     uint8_t hdr[16];
     spi_read(PNFW_SPI_OFF, hdr, 16u);
     uint32_t magic = rd_le32(hdr + 0u);

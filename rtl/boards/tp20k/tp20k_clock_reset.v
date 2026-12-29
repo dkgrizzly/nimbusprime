@@ -3,6 +3,7 @@
 // Generates synchronous clk_150 (180 MHz) + clk_25 (18.000 MHz exact) and video pix_clk / clk_tmds_5x:
 //   VIDEO_MODE=0 : 1280x1024@60 (pix_clk = 108.000 MHz, clk_tmds_5x = 540.000 MHz)
 //   VIDEO_MODE=1 : 1280x720@60  (pix_clk =  74.250 MHz, clk_tmds_5x = 371.250 MHz)
+//   VIDEO_MODE=2 : 640x512@60   (pix_clk =  27.000 MHz, clk_tmds_5x = 135.000 MHz)
 
 `timescale 1ns / 1ps
 
@@ -20,11 +21,13 @@ module tp20k_clock_reset #(
     output wire pll_locked,
     output reg  rst_soc_n,
     output reg  rst_pix_n,
+    output wire rst_hdmi_n,
     output reg  phy_rst_n
 );
 
     wire soc_lock, vid_lock;
     assign pll_locked = soc_lock && vid_lock;
+    assign rst_hdmi_n = btn_rst_n && vid_lock;
 
 `ifdef SIMULATION
 `ifdef VERILATOR
@@ -119,10 +122,12 @@ module tp20k_clock_reset #(
     );
 
     // Video PLL:
-    //   VIDEO_MODE=0: 27 / 1 * 20 = 540.000 MHz (108.000 MHz pix_clk)
-    //   VIDEO_MODE=1: 27 / 4 * 55 = 371.250 MHz ( 74.250 MHz pix_clk)
-    localparam integer VID_IDIV  = (VIDEO_MODE == 0) ? 0  : 3;
-    localparam integer VID_FBDIV = (VIDEO_MODE == 0) ? 19 : 54;
+    //   VIDEO_MODE=0: 27 / 1 * 20 = 540.000 MHz (108.000 MHz pix_clk, ODIV=2, VCO=1080 MHz)
+    //   VIDEO_MODE=1: 27 / 4 * 55 = 371.250 MHz ( 74.250 MHz pix_clk, ODIV=2, VCO= 742.5 MHz)
+    //   VIDEO_MODE=2: 27 / 1 *  5 = 135.000 MHz ( 27.000 MHz pix_clk, ODIV=4, VCO= 540 MHz)
+    localparam integer VID_IDIV  = (VIDEO_MODE == 0) ? 0  : (VIDEO_MODE == 1) ? 3  : 0;
+    localparam integer VID_FBDIV = (VIDEO_MODE == 0) ? 19 : (VIDEO_MODE == 1) ? 54 : 4;
+    localparam integer VID_ODIV  = (VIDEO_MODE == 2) ? 4  : 2;
 
     wire vid_clkoutp_u, vid_clkoutd_u, vid_clkoutd3_u;
     rPLL #(
@@ -132,7 +137,7 @@ module tp20k_clock_reset #(
         .DYN_FBDIV_SEL  ("false"),
         .FBDIV_SEL      (VID_FBDIV),
         .DYN_ODIV_SEL   ("false"),
-        .ODIV_SEL       (2),
+        .ODIV_SEL       (VID_ODIV),
         .PSDA_SEL       ("0000"),
         .DYN_DA_EN      ("false"),
         .DUTYDA_SEL     ("1000"),
@@ -173,7 +178,7 @@ module tp20k_clock_reset #(
         .CLKOUT (pix_clk),
         .CALIB  (1'b1),
         .HCLKIN (clk_tmds_5x),
-        .RESETN (vid_lock)
+        .RESETN (rst_hdmi_n)
     );
 `endif
 

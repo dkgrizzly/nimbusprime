@@ -17,33 +17,35 @@ All milestones follow a **sim-first + Gowin EDA (`gw_sh`)** methodology on the *
 ## Live Hardware Bring-Up Summary (M6, Tang Primer 20K Dock)
 
 - **QuickDDR3 Silicon Fixes (`GW2A-18C`):** `PLL_L[0]` placement (`constraints/tang_primer_20k_dock.cst`), `CLKOUTD_SRC="CLKOUTP"` + preserved `hclk_stop_ce` dual-`DHCEN` gating (`rtl/third_party/quickddr3/ddr3_pll_gw2a.v`) eliminating 1-FCLK write-word shifts, and dynamic 16-step `PSDA` calibration (`0x1000_0028[4:0]` = `ddr_sw_rst` + `psda_in[3:0]`) empirically finding passing steps `[5..10]` (`EYE=0000011111100000`, `135°`) and centering at `P=7` (`157.5°`).
-- **Stage-1 Bootloader & Hardware SPI (`fw/boot/boot.c`, `1,848 / 2,048 B`):** Prints DDR3 telemetry (`C=`, `E=`, `EYE=`, `P=`), probes `XT25F64B` JEDEC ID (`000B4017`) at `3.0 MHz` (`clk_div=2` in `fw/ctrl/spi_flash.c`), and provides checksummed `BOOT`/`FLSH` UART rescue loading (`pnfw.bin` `@ 0x1C0000`, `pnrm.bin` `@ 0x300000`, `pncf.bin` `@ 0x380000`, all `FOK` first try).
-- **Live Autonomous Bring-Up Verified:** Cold Stage-1 -> Stage-2 boot (`PNCF` NVRAM + `PNRM` BIOS `v1.32f`), `[BOOT] RM Nimbus PC-186 released from reset!`, `RTL8201F` RMII link up (`PHY addr=0x01, ID=0x001C`), DHCP IPv4 lease, ICMP echo (`56..1400 B`, `0%` loss), HTTP `GET /status` (`1280x1024`, `64 MB` `2x32M` RAMDisk, `fpu_8087`, `ibm_util`) + Web UI, and live Welcome Disk (`737,280 B`) TFTP upload & mount via `tools/nimbusprime_net.py` (RFC 1350 retransmit).
+- **Stage-1 Bootloader & Hardware SPI (`fw/boot/boot.c`, `1,916 / 2,048 B`):** Prints DDR3 telemetry (`C=`, `E=`, `EYE=`, `P=`), probes `XT25F64B` JEDEC ID (`000B4017`) at `3.0 MHz` (`clk_div=2` in `fw/ctrl/spi_flash.c`), exposes a `'!'` UART rescue entry window (~400 ms after `J=...`), and provides checksummed `BOOT`/`FLSH` UART rescue loading (`pnfw.bin` `@ 0x1C0000`, `pnrm.bin` `@ 0x300000`, `pncf.bin` `@ 0x380000`, all `FOK` first try). Stage-2 also supports TFTP `pnfw.bin` self-flashing with FNV-1a readback verification.
+- **640×512@60 HDMI Mode (`VIDEO_MODE=2`, default):** Added `640×512@60` (`27.000 MHz` `pix_clk`, `135.000 MHz` `clk_tmds_5x`, `640×500` active Nimbus centered with 6 px top/bottom border, `80×25` OSD overlay) plus dedicated `rst_hdmi_n` `OSER10` reset in `dvi_tx_gowin.v`, propagated `VIDEO_MODE` through `nimbusprime_soc.v` / `nimbus_machine.v`, and updated `/status` and OSD banner.
+- **USB3317 480 Mbps High-Speed Bring-Up (`u_pll_ulpi` + `u_wait_zero`):** Added a 1:1 `rPLL` (`u_pll_ulpi` on `T15` / `RPLL1_T_in`, `CLKOUTP` with `PSDA_SEL="1110"` = `-45°`) to put `ulpi_clk_int` on `PRIMARY` global routing (eliminating `PR1014` generic-routing skew) and refactored `u_wait_tmo` to a registered `u_wait_zero` flag (raising `ulpi_clk_pll` Fmax from `55.69 MHz` to `83.625 MHz`). Fixed HS `RXCMD.RxEvent == 2` disconnect detection, `0x50 -> 0x45` FS fallback, `512 B` config descriptor parsing, `PID_NYET` Status OUT handling, `OTG_CTRL = 0x66`, and hotplug `u_line_st` wiping. Verified live 480 Mbps High-Speed USB HID KVM enumeration (`38EB:0005 Kbd Mouse`) with working keyboard input and Welcome Disk (`737,280 B`) TFTP upload & mount on `A:`.
+- **Live Autonomous Bring-Up Verified:** Cold Stage-1 -> Stage-2 boot (`PNCF` NVRAM + `PNRM` BIOS `v1.32f`), `[BOOT] RM Nimbus PC-186 released from reset!`, `RTL8201F` RMII link up (`PHY addr=0x01, ID=0x001C`), DHCP IPv4 lease, ICMP echo (`56..1400 B`, `0%` loss), HTTP `GET /status` (`640x512`, `64 MB` `2x32M` RAMDisk, `fpu_8087`, `ibm_util`) + Web UI, live Welcome Disk (`737,280 B`) TFTP upload & mount, and live USB-OTG HS KVM keyboard/mouse enumeration & keyboard input.
 
-## Final GW2A-18C Place-and-Route & Timing Closure (M5 `bit-tp20k`, `ENABLE_FPU=0`)
+## Final GW2A-18C Place-and-Route & Timing Closure (`bit-tp20k`, `VIDEO_MODE=2`, `ENABLE_FPU=0`)
 
-Production bitstream `build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs` (`18.000 MHz` SoC, `74.250 MHz` QuickDDR3 `FREQ_MODE=1`, `108.000 MHz` `1280x1024@60` HDMI, `60.000 MHz` ULPI, `50.000 MHz` RMII, `ENABLE_FPU=0`):
+Production bitstream `build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs` (`18.000 MHz` SoC, `74.250 MHz` QuickDDR3 `FREQ_MODE=1`, `27.000 MHz` `640x512@60` HDMI, `60.000 MHz` ULPI via `u_pll_ulpi`, `50.000 MHz` RMII, `ENABLE_FPU=0`):
 
 | Resource | Usage (`GW2A-LV18PG256C8/I7`) | Utilization |
 | :--- | :--- | :--- |
-| **Logic** | `19,165 / 20,736` (`17,153 LUT, 1,472 ALU, 90 RAM16`) | `93%` |
-| **Registers (FF)** | `7,571 / 16,173` (`7,550` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
-| **CLS** | `10,098 / 10,368` | `98%` |
+| **Logic** | `19,496 / 20,736` (`17,464 LUT, 1,492 ALU, 90 RAM16`) | `95%` |
+| **Registers (FF)** | `7,582 / 16,173` (`7,561` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
+| **CLS** | `10,170 / 10,368` | `99%` |
 | **BSRAM** | `43 / 46` (`3 SP, 12 SDPB, 26 DPB, 2 pROM`) | `94%` |
 | **DSP** | `0.5 / 24` (`1 MULT18X18`) | `3%` |
-| **rPLL** | `3 / 4` (`u_pll_soc`, `u_pll_vid`, `u_qddr3`) | `75%` |
+| **rPLL** | `4 / 4` (`u_pll_soc`, `u_pll_vid`, `u_qddr3`, `u_pll_ulpi`) | `100%` |
 | **I/O Ports** | `107 / 207` | `52%` |
 
-### Static Timing Analysis (`50,516` paths / `24,406` endpoints analyzed)
+### Static Timing Analysis
 
 - **Setup Violated Endpoints:** `0` (`0.000 ns` TNS across all clock domains)
 - **Hold Violated Endpoints:** `0` (`0.000 ns` TNS across all clock domains)
 
 | Clock Domain | Constraint | Actual Fmax | Logic Levels |
 | :--- | :--- | :--- | :--- |
-| `clk_27` | `27.000 MHz` | `83.739 MHz` | `9` |
-| `eth_ref_clk` | `50.000 MHz` | `141.005 MHz` | `7` |
-| `ulpi_clk` | `59.999 MHz` | `63.775 MHz` | `15` |
-| `clk_25` (SoC) | `18.000 MHz` | `19.257 MHz` | `37` |
-| `pix_clk` (HDMI) | `108.000 MHz` | `129.891 MHz` | `7` |
-| `ddr_clk_x1` (QuickDDR3) | `74.250 MHz` | `79.761 MHz` | `12` |
+| `clk_27` | `27.000 MHz` | `107.365 MHz` | `9` |
+| `eth_ref_clk` | `50.000 MHz` | `125.466 MHz` | `9` |
+| `ulpi_clk_pll` | `59.999 MHz` | `83.625 MHz` | `12` |
+| `clk_25` (SoC) | `18.000 MHz` | `20.030 MHz` | `39` |
+| `pix_clk` (HDMI) | `27.000 MHz` | `135.805 MHz` | `8` |
+| `ddr_clk_x1` (QuickDDR3) | `74.250 MHz` | `74.369 MHz` | `16` |

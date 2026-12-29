@@ -15,7 +15,7 @@ RV_OBJCOPY     := $(RV_PREFIX)objcopy
 RV_SIZE        := $(RV_PREFIX)size
 RV_ARCH        := -march=rv32ic_zicsr_zifencei -mabi=ilp32
 NIMBUS_MEDIA_DIR ?=
-VIDEO_MODE     ?= 0
+VIDEO_MODE     ?= 2
 ENABLE_FPU     ?= 0
 OPENFPGALOADER ?= openFPGALoader
 
@@ -317,7 +317,7 @@ bit-smoke-tp20k: $(BUILD_DIR) $(TP20K_SMOKE_SRCS) constraints/smoke_tp20k.cst co
 	GOWIN_SRCS="$(TP20K_SMOKE_SRCS)" \
 	GOWIN_CST=constraints/smoke_tp20k.cst \
 	GOWIN_SDC=constraints/smoke_tp20k.sdc \
-	GOWIN_DEFS="$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,)" \
+	GOWIN_DEFS="$(if $(filter 2,$(VIDEO_MODE)),VIDEO_MODE_640X512,$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,))" \
 	GOWIN_MODE=all \
 	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
 
@@ -329,7 +329,7 @@ bit-tp20k: $(BUILD_DIR) boot-fw $(TP20K_SOC_SRCS) constraints/tang_primer_20k_do
 	GOWIN_CST=constraints/tang_primer_20k_dock.cst \
 	GOWIN_SDC=constraints/nimbusprime_tp20k.sdc \
 	GOWIN_INC="rtl/third_party/hazard3;rtl/third_party/hazard3/arith" \
-	GOWIN_DEFS="$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,) $(if $(filter 0,$(ENABLE_FPU)),DISABLE_FPU,)" \
+	GOWIN_DEFS="$(if $(filter 2,$(VIDEO_MODE)),VIDEO_MODE_640X512,$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,)) $(if $(filter 0,$(ENABLE_FPU)),DISABLE_FPU,)" \
 	GOWIN_MODE=all \
 	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
 

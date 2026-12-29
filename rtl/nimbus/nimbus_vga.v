@@ -9,7 +9,8 @@
 `timescale 1ns / 1ps
 
 module nimbus_vga #(
-    parameter integer OSD_COMPACT = 0 // 0 = 80x32 (4 RAMB16), 1 = 80x25 (2 RAMB16, G1)
+    parameter integer OSD_COMPACT = 0, // 0 = 80x32 (4 RAMB16), 1 = 80x25 (2 RAMB16, G1)
+    parameter integer VIDEO_MODE  = 0  // 0 = 1280x1024@60, 1 = 1280x720@60, 2 = 640x512@60
 ) (
     // Port A: Nimbus CPU I/O Domain (clk_25 = 25.000 MHz)
     input  wire        clk_cpu,
@@ -612,15 +613,15 @@ module nimbus_vga #(
     //   V: 1024 active,  1 FP,   3 sync (+),  38 BP -> 1066 total
     //   Active Nimbus: 1280 x 1000 centered vertically (y = 12..1011, 12px border)
     // -------------------------------------------------------------------------
-    localparam [10:0] H_ACTIVE = 11'd1280;
-    localparam [10:0] H_SS     = 11'd1328;
-    localparam [10:0] H_SE     = 11'd1440;
-    localparam [10:0] H_TOTAL  = 11'd1688;
+    localparam [10:0] H_ACTIVE = (VIDEO_MODE == 2) ? 11'd640  : 11'd1280;
+    localparam [10:0] H_SS     = (VIDEO_MODE == 0) ? 11'd1328 : (VIDEO_MODE == 1) ? 11'd1390 : 11'd664;
+    localparam [10:0] H_SE     = (VIDEO_MODE == 0) ? 11'd1440 : (VIDEO_MODE == 1) ? 11'd1430 : 11'd728;
+    localparam [10:0] H_TOTAL  = (VIDEO_MODE == 0) ? 11'd1688 : (VIDEO_MODE == 1) ? 11'd1650 : 11'd840;
 
-    localparam [10:0] V_ACTIVE = 11'd1024;
-    localparam [10:0] V_SS     = 11'd1025;
-    localparam [10:0] V_SE     = 11'd1028;
-    localparam [10:0] V_TOTAL  = 11'd1066;
+    localparam [10:0] V_ACTIVE = (VIDEO_MODE == 0) ? 11'd1024 : (VIDEO_MODE == 1) ? 11'd720  : 11'd512;
+    localparam [10:0] V_SS     = (VIDEO_MODE == 0) ? 11'd1025 : (VIDEO_MODE == 1) ? 11'd725  : 11'd515;
+    localparam [10:0] V_SE     = (VIDEO_MODE == 0) ? 11'd1028 : (VIDEO_MODE == 1) ? 11'd730  : 11'd519;
+    localparam [10:0] V_TOTAL  = (VIDEO_MODE == 0) ? 11'd1066 : (VIDEO_MODE == 1) ? 11'd750  : 11'd536;
 
     reg [10:0] h_cnt = 11'd0;
     reg [10:0] v_cnt = 11'd0;
@@ -662,7 +663,11 @@ module nimbus_vga #(
     end
 
     // Stage 0a: Register vertical offset subtraction and cell coordinates
-    wire [9:0] nim_y_sub_c = v_cnt[9:0] - 10'd12;
+    wire [9:0] nim_y_sub_c = (VIDEO_MODE == 0) ? (v_cnt[9:0] - 10'd12)
+                           : (VIDEO_MODE == 1) ? (v_cnt[9:0] - 10'd110)
+                           :                     (v_cnt[9:0] - 10'd6);
+    wire [9:0] osd_y_sub_c = (VIDEO_MODE == 1) ? (v_cnt[9:0] - 10'd160)
+                                               : (v_cnt[9:0] - 10'd56);
     reg        de_s0a, hs_s0a, vs_s0a, in_nim_y_s0a, osd_in_rows_s0a;
     reg [7:0]  nim_y_s0a;
     reg [5:0]  nim_wx_s0a;
@@ -689,15 +694,43 @@ module nimbus_vga #(
             de_s0a          <= (h_cnt < H_ACTIVE) && (v_cnt < V_ACTIVE);
             hs_s0a          <= (h_cnt >= H_SS) && (h_cnt < H_SE);
             vs_s0a          <= (v_cnt >= V_SS) && (v_cnt < V_SE);
-            in_nim_y_s0a    <= (v_cnt >= 11'd12) && (v_cnt < 11'd1012);
-            osd_in_rows_s0a <= (OSD_COMPACT == 0) ? 1'b1 : (v_cnt[9:5] < 5'd25);
-            nim_y_s0a       <= nim_y_sub_c[9:2]; // / 4 -> 0..249
-            nim_wx_s0a      <= h_cnt[10:5];      // / 32 -> 0..39 (80-col & 40-col)
-            osd_row_s0a     <= v_cnt[9:5];
-            osd_col_s0a     <= h_cnt[10:4];
-            h_sub_s0a       <= h_cnt[4:0];
-            osd_fy_s0a      <= v_cnt[4:2];       // 32px cell height / 4 -> 8 font rows
-            osd_fx_s0a      <= h_cnt[3:1];       // 16px cell width  / 2 -> 8 font cols
+            if (VIDEO_MODE == 0) begin
+                in_nim_y_s0a    <= (v_cnt >= 11'd12) && (v_cnt < 11'd1012);
+                osd_in_rows_s0a <= (OSD_COMPACT == 0) ? 1'b1 : (v_cnt[9:5] < 5'd25);
+                nim_y_s0a       <= nim_y_sub_c[9:2]; // / 4 -> 0..249
+                osd_row_s0a     <= v_cnt[9:5];
+                osd_fy_s0a      <= v_cnt[4:2];       // 32px cell height / 4 -> 8 font rows
+                nim_wx_s0a      <= h_cnt[10:5];      // / 32 -> 0..39 (80-col & 40-col)
+                osd_col_s0a     <= h_cnt[10:4];
+                h_sub_s0a       <= h_cnt[4:0];
+                osd_fx_s0a      <= h_cnt[3:1];       // 16px cell width  / 2 -> 8 font cols
+            end else if (VIDEO_MODE == 1) begin
+                in_nim_y_s0a    <= (v_cnt >= 11'd110) && (v_cnt < 11'd610);
+                osd_in_rows_s0a <= (v_cnt >= 11'd160) && (v_cnt < 11'd560);
+                nim_y_s0a       <= nim_y_sub_c[8:1]; // / 2 -> 0..249 (2xV)
+                osd_row_s0a     <= osd_y_sub_c[8:4]; // 0..24
+                osd_fy_s0a      <= osd_y_sub_c[3:1]; // 16px cell height / 2 -> 8 font rows
+                nim_wx_s0a      <= h_cnt[10:5];      // / 32 -> 0..39 (80-col & 40-col)
+                osd_col_s0a     <= h_cnt[10:4];
+                h_sub_s0a       <= h_cnt[4:0];
+                osd_fx_s0a      <= h_cnt[3:1];       // 16px cell width  / 2 -> 8 font cols
+            end else begin
+                in_nim_y_s0a    <= (v_cnt >= 11'd6) && (v_cnt < 11'd506);
+                nim_y_s0a       <= nim_y_sub_c[8:1]; // / 2 -> 0..249 (2xV)
+                nim_wx_s0a      <= h_cnt[9:4];       // / 16 -> 0..39 (640px = 40 dwords x 16px)
+                h_sub_s0a       <= {h_cnt[3:0], 1'b0}; // 1xH hi-res / 2xH lo-res
+                if (OSD_COMPACT == 0) begin
+                    osd_in_rows_s0a <= 1'b1;
+                    osd_row_s0a     <= v_cnt[8:4];       // 0..31
+                    osd_fy_s0a      <= v_cnt[3:1];       // 16px cell height / 2 -> 8 font rows
+                end else begin
+                    osd_in_rows_s0a <= (v_cnt >= 11'd56) && (v_cnt < 11'd456);
+                    osd_row_s0a     <= osd_y_sub_c[8:4]; // 0..24
+                    osd_fy_s0a      <= osd_y_sub_c[3:1]; // 16px cell height / 2 -> 8 font rows
+                end
+                osd_col_s0a     <= h_cnt[9:3];       // 8px cell width -> 0..79
+                osd_fx_s0a      <= h_cnt[2:0];       // 1xH -> 8 font cols
+            end
         end
     end
 

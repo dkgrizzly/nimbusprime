@@ -54,7 +54,7 @@ module ulpi_usb_host #(
     input  wire        ulpi_clk,
     input  wire        ulpi_dir,
     input  wire        ulpi_nxt,
-    (* IOB = "TRUE" *) output reg         ulpi_stp,
+    (* IOB = "TRUE", syn_useioff = 1 *) output reg         ulpi_stp,
     inout  wire [7:0]  ulpi_data,
     output wire        usb_rst_n
 `ifdef VERILATOR
@@ -137,7 +137,7 @@ module ulpi_usb_host #(
     // -------------------------------------------------------------------------
     // ULPI Tristate Data Bus
     // -------------------------------------------------------------------------
-    (* IOB = "TRUE" *) reg [7:0] ulpi_tx_d = 8'h00;
+    (* IOB = "TRUE", syn_useioff = 1 *) reg [7:0] ulpi_tx_d = 8'h00;
     reg        ulpi_dir_q = 1'b0;
     wire [7:0] ulpi_rx_d;
     wire       ulpi_tx_en = !ulpi_dir;
@@ -413,6 +413,7 @@ module ulpi_usb_host #(
     reg [31:0] tx_word_q   = 32'd0;
     reg [15:0] u_tx_crc16  = 16'hFFFF;
     reg [15:0] u_wait_tmo  = 16'd0;
+    reg        u_wait_zero = 1'b1;
     reg        u_phy_rseen = 1'b0;
 
     reg [20:0] chirp_tmo      = 21'd0;
@@ -433,6 +434,7 @@ module ulpi_usb_host #(
     reg        rx_pipe_vld = 1'b0;
     reg [7:0]  rx_pipe_d   = 8'd0;
     reg [23:0] rx_pack_lo  = 24'd0;
+    reg [7:0]  u_rx_pid_raw = 8'd0;
 
     wire [10:0] tok_crc_in = doing_sof ? sof_frame : {cmd_ep, cmd_dev_addr};
     wire [4:0]  tok_crc5   = usb_crc5(tok_crc_in);
@@ -499,6 +501,7 @@ module ulpi_usb_host #(
             tx_word_q      <= 32'd0;
             u_tx_crc16     <= 16'hFFFF;
             u_wait_tmo     <= 16'd0;
+            u_wait_zero    <= 1'b1;
             u_phy_rseen    <= 1'b0;
             chirp_tmo      <= 21'd0;
             chirp_k_cnt    <= 12'd0;
@@ -517,6 +520,7 @@ module ulpi_usb_host #(
             rx_pipe_vld    <= 1'b0;
             rx_pipe_d      <= 8'd0;
             rx_pack_lo     <= 24'd0;
+            u_rx_pid_raw   <= 8'd0;
             rx_ram_we_a    <= 1'b0;
             rx_ram_addr_a  <= 8'd0;
             rx_ram_wdata_a <= 32'd0;
@@ -681,6 +685,7 @@ module ulpi_usb_host #(
                         if (cmd_phy_rd) begin
                             ulpi_tx_d    <= 8'h00;
                             u_wait_tmo   <= 16'd64;
+                            u_wait_zero  <= 1'b0;
                             u_phy_rseen  <= 1'b0;
                             in_phy_rwait <= 1'b1;
                             u_state      <= U_PHY_RWAIT;
@@ -707,12 +712,13 @@ module ulpi_usb_host #(
                         u_rx_ok      <= 1'b1;
                         in_phy_rwait <= 1'b0;
                         u_state      <= U_DONE;
-                    end else if (u_wait_tmo == 16'd0) begin
+                    end else if (u_wait_zero) begin
                         u_rx_tmo     <= 1'b1;
                         in_phy_rwait <= 1'b0;
                         u_state      <= U_DONE;
                     end else begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -749,6 +755,7 @@ module ulpi_usb_host #(
                 U_CHIRP_WAIT_K_END: begin
                     if (u_line_st == 2'b00) begin
                         u_wait_tmo     <= CHIRP_PRE_TX_GAP;
+                        u_wait_zero    <= 1'b0;
                         chirp_cmd_sent <= 1'b0;
                         u_state        <= U_CHIRP_TX_CMD;
                     end else if (chirp_tmo == 21'd0) begin
@@ -761,14 +768,11 @@ module ulpi_usb_host #(
                 end
 
                 U_CHIRP_TX_CMD: begin
-                    if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
-                        if (u_wait_tmo == 16'd1 && ulpi_bus_idle) begin
-                            ulpi_tx_d      <= 8'h40; // ULPI NOPID TX CMD
-                            chirp_cmd_sent <= 1'b1;
-                        end
+                    if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end else if (!chirp_cmd_sent && ulpi_bus_idle) begin
-                        ulpi_tx_d      <= 8'h40;
+                        ulpi_tx_d      <= 8'h40; // ULPI NOPID TX CMD
                         chirp_cmd_sent <= 1'b1;
                     end else if (ulpi_tx_adv) begin
                         ulpi_tx_d       <= 8'h00; // First Chirp-K byte
@@ -793,18 +797,20 @@ module ulpi_usb_host #(
                             chirp_seg_last  <= ({1'b0, chirp_seg_cnt} + 6'd2 >= {1'b0, CHIRP_KJ_COUNT});
                             ulpi_tx_d       <= chirp_seg_cnt[0] ? 8'h00 : 8'hFF;
                         end else begin
-                            ulpi_tx_d  <= 8'h00;
-                            ulpi_stp   <= 1'b1;
-                            u_wait_tmo <= CHIRP_POST_GAP;
-                            u_state    <= U_CHIRP_POST_GAP;
+                            ulpi_tx_d   <= 8'h00;
+                            ulpi_stp    <= 1'b1;
+                            u_wait_tmo  <= CHIRP_POST_GAP;
+                            u_wait_zero <= 1'b0;
+                            u_state     <= U_CHIRP_POST_GAP;
                         end
                     end
                 end
 
                 U_CHIRP_POST_GAP: begin
                     ulpi_tx_d <= 8'h00;
-                    if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end else if (ulpi_bus_idle) begin
                         ulpi_tx_d <= 8'h84; // Write ULPI FUNC_CTRL (0x04)
                         u_state   <= U_CHIRP_WR_CMD;
@@ -870,17 +876,19 @@ module ulpi_usb_host #(
                 end
 
                 U_SPL_STP: begin
-                    ulpi_tx_d  <= 8'h00;
-                    u_wait_tmo <= 16'd14;
-                    u_state    <= U_SPL_GAP;
+                    ulpi_tx_d   <= 8'h00;
+                    u_wait_tmo  <= 16'd14;
+                    u_wait_zero <= 1'b0;
+                    u_state     <= U_SPL_GAP;
                 end
 
                 U_SPL_GAP: begin
-                    if (u_wait_tmo == 16'd0 && ulpi_bus_idle) begin
+                    if (u_wait_zero && ulpi_bus_idle) begin
                         ulpi_tx_d <= {4'b0100, cmd_tok_pid};
                         u_state   <= U_TOK_CMD;
-                    end else if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    end else if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -889,19 +897,21 @@ module ulpi_usb_host #(
                 // -------------------------------------------------------------
                 U_PRE_CMD: begin
                     if (ulpi_tx_adv) begin
-                        ulpi_tx_d  <= 8'h00;
-                        ulpi_stp   <= 1'b1;
-                        u_wait_tmo <= 16'd110;
-                        u_state    <= U_PRE_STP;
+                        ulpi_tx_d   <= 8'h00;
+                        ulpi_stp    <= 1'b1;
+                        u_wait_tmo  <= 16'd110;
+                        u_wait_zero <= 1'b0;
+                        u_state     <= U_PRE_STP;
                     end
                 end
 
                 U_PRE_STP: begin
-                    if (u_wait_tmo == 16'd0 && ulpi_bus_idle) begin
+                    if (u_wait_zero && ulpi_bus_idle) begin
                         ulpi_tx_d <= {4'b0100, cmd_tok_pid};
                         u_state   <= U_TOK_CMD;
-                    end else if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    end else if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -942,17 +952,20 @@ module ulpi_usb_host #(
                             sof_frame  <= sof_frame + 11'd1;
                             u_wait_tmo <= 16'd190;
                         end
+                        u_wait_zero <= 1'b0;
                         u_state <= U_POST_TX;
                     end else if (cmd_has_data && (cmd_tok_pid == 4'h1 || cmd_tok_pid == 4'hD)) begin
-                        u_wait_tmo <= u_hs_active ? 16'd14 :
-                                      (ls_pre_sync[1] ? 16'd1450 : 16'd190);
-                        u_state    <= U_IPG_GAP;
+                        u_wait_tmo  <= u_hs_active ? 16'd14 :
+                                       (ls_pre_sync[1] ? 16'd1450 : 16'd190);
+                        u_wait_zero <= 1'b0;
+                        u_state     <= U_IPG_GAP;
                     end else begin
                         u_rx_got_pid <= 1'b0;
                         u_rx_bytes   <= 10'd0;
                         u_rx_crc16   <= 16'hFFFF;
                         u_wait_tmo   <= u_hs_active ? 16'd600 :
                                       (ls_pre_sync[1] ? 16'd8000 : 16'd4000);
+                        u_wait_zero  <= 1'b0;
                         u_state      <= U_WAIT_RX;
                     end
                 end
@@ -961,14 +974,15 @@ module ulpi_usb_host #(
                 // Data TX Phase (up to 512 bytes via BRAM Port B prefetch)
                 // -------------------------------------------------------------
                 U_IPG_GAP: begin
-                    if (u_wait_tmo == 16'd0 && ulpi_bus_idle) begin
+                    if (u_wait_zero && ulpi_bus_idle) begin
                         u_tx_idx   <= 10'd0;
                         tx_word_q  <= tx_ram_rdata_b;
                         u_tx_crc16 <= 16'hFFFF;
                         ulpi_tx_d  <= {4'b0100, cmd_data1 ? 4'hB : 4'h3}; // DATA1 / DATA0
                         u_state    <= U_DAT_CMD;
-                    end else if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    end else if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -1023,6 +1037,7 @@ module ulpi_usb_host #(
                     u_rx_crc16   <= 16'hFFFF;
                     u_wait_tmo   <= u_hs_active ? 16'd600 :
                                   (ls_pre_sync[1] ? 16'd8000 : 16'd4000);
+                    u_wait_zero  <= 1'b0;
                     u_state      <= U_WAIT_RX;
                 end
 
@@ -1032,16 +1047,18 @@ module ulpi_usb_host #(
                 U_WAIT_RX: begin
                     if (ulpi_dir && ulpi_dir_q && ulpi_nxt) begin
                         u_rx_pid     <= ulpi_rx_d[3:0];
+                        u_rx_pid_raw <= ulpi_rx_d;
                         u_rx_got_pid <= 1'b1;
                         u_rx_bytes   <= 10'd0;
                         u_rx_crc16   <= 16'hFFFF;
                         rx_pack_lo   <= 24'd0;
                         u_state      <= U_RX_PKT;
-                    end else if (u_wait_tmo == 16'd0) begin
+                    end else if (u_wait_zero) begin
                         u_rx_tmo <= 1'b1;
                         u_state  <= U_DONE;
                     end else begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -1071,9 +1088,10 @@ module ulpi_usb_host #(
                             u_rx_bytes <= u_rx_bytes - 10'd2;
                             u_rx_ok    <= 1'b1;
                             if (cmd_send_ack) begin
-                                u_wait_tmo <= u_hs_active ? 16'd8 :
-                                              (ls_pre_sync[1] ? 16'd120 : 16'd15);
-                                u_state    <= U_ACK_GAP;
+                                u_wait_tmo  <= u_hs_active ? 16'd8 :
+                                               (ls_pre_sync[1] ? 16'd120 : 16'd15);
+                                u_wait_zero <= 1'b0;
+                                u_state     <= U_ACK_GAP;
                             end else begin
                                 u_state    <= U_DONE;
                             end
@@ -1083,6 +1101,10 @@ module ulpi_usb_host #(
                         end
                     end else begin
                         // Handshake packet (ACK=0x2 / NYET=0x6 / NAK=0xA / STALL=0xE)
+                        // Expose raw first 2 RX bytes in u_rx_ram[0] for zero-mux diagnostics
+                        rx_ram_we_a    <= 1'b1;
+                        rx_ram_addr_a  <= 8'd0;
+                        rx_ram_wdata_a <= {16'd0, rx_pack_lo[7:0], u_rx_pid_raw};
                         u_rx_ok <= (u_rx_pid == 4'h2 || u_rx_pid == 4'h6 ||
                                     u_rx_pid == 4'hA || u_rx_pid == 4'hE);
                         u_state <= U_DONE;
@@ -1090,11 +1112,12 @@ module ulpi_usb_host #(
                 end
 
                 U_ACK_GAP: begin
-                    if (ulpi_bus_idle && u_wait_tmo == 16'd0) begin
+                    if (ulpi_bus_idle && u_wait_zero) begin
                         ulpi_tx_d <= 8'h42; // USB PID ACK (0x2)
                         u_state   <= U_ACK_CMD;
-                    end else if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    end else if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 
@@ -1107,21 +1130,23 @@ module ulpi_usb_host #(
                 end
 
                 U_ACK_STP: begin
-                    ulpi_tx_d  <= 8'h00;
-                    u_wait_tmo <= u_hs_active ? 16'd16 :
-                                  (ls_pre_sync[1] ? 16'd800 : 16'd120);
-                    u_state    <= U_POST_TX;
+                    ulpi_tx_d   <= 8'h00;
+                    u_wait_tmo  <= u_hs_active ? 16'd16 :
+                                   (ls_pre_sync[1] ? 16'd800 : 16'd120);
+                    u_wait_zero <= 1'b0;
+                    u_state     <= U_POST_TX;
                 end
 
                 U_POST_TX: begin
                     ulpi_tx_d <= 8'h00;
-                    if (u_wait_tmo == 16'd0 && ulpi_bus_idle) begin
+                    if (u_wait_zero && ulpi_bus_idle) begin
                         if (doing_sof)
                             u_state <= U_IDLE;
                         else
                             u_state <= U_DONE;
-                    end else if (u_wait_tmo != 16'd0) begin
-                        u_wait_tmo <= u_wait_tmo - 16'd1;
+                    end else if (!u_wait_zero) begin
+                        u_wait_tmo  <= u_wait_tmo - 16'd1;
+                        u_wait_zero <= (u_wait_tmo == 16'd1);
                     end
                 end
 

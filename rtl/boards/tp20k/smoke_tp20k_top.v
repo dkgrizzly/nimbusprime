@@ -6,10 +6,12 @@
 `timescale 1ns / 1ps
 
 module smoke_tp20k_top #(
-`ifdef VIDEO_MODE_720P
-    parameter integer VIDEO_MODE = 1, // 0 = 1280x1024@60, 1 = 1280x720@60
+`ifdef VIDEO_MODE_640X512
+    parameter integer VIDEO_MODE = 2, // 0 = 1280x1024@60, 1 = 1280x720@60, 2 = 640x512@60
+`elsif VIDEO_MODE_720P
+    parameter integer VIDEO_MODE = 1, // 0 = 1280x1024@60, 1 = 1280x720@60, 2 = 640x512@60
 `else
-    parameter integer VIDEO_MODE = 0, // 0 = 1280x1024@60, 1 = 1280x720@60
+    parameter integer VIDEO_MODE = 0, // 0 = 1280x1024@60, 1 = 1280x720@60, 2 = 640x512@60
 `endif
     parameter integer SIM_FAST   = 0
 ) (
@@ -34,7 +36,7 @@ module smoke_tp20k_top #(
 );
 
     wire clk_150_u, clk_25, pix_clk, clk_tmds_5x;
-    wire pll_locked, rst_soc_n, rst_pix_n;
+    wire pll_locked, rst_soc_n, rst_pix_n, rst_hdmi_n;
 
     tp20k_clock_reset #(
         .VIDEO_MODE (VIDEO_MODE)
@@ -48,6 +50,7 @@ module smoke_tp20k_top #(
         .pll_locked  (pll_locked),
         .rst_soc_n   (rst_soc_n),
         .rst_pix_n   (rst_pix_n),
+        .rst_hdmi_n  (rst_hdmi_n),
         .phy_rst_n   (phy_rst_n)
     );
 
@@ -57,16 +60,16 @@ module smoke_tp20k_top #(
     assign pa_en  = 1'b0;
 
     // -------------------------------------------------------------------------
-    // HDMI Colorbar Generator (1280x1024@60 or 1280x720@60)
+    // HDMI Colorbar Generator (1280x1024@60, 1280x720@60, or 640x512@60)
     // -------------------------------------------------------------------------
-    localparam [11:0] H_ACT   = 12'd1280;
-    localparam [11:0] H_FP    = (VIDEO_MODE == 0) ? 12'd48   : 12'd110;
-    localparam [11:0] H_SYNC  = (VIDEO_MODE == 0) ? 12'd112  : 12'd40;
-    localparam [11:0] H_TOT   = (VIDEO_MODE == 0) ? 12'd1688 : 12'd1650;
-    localparam [11:0] V_ACT   = (VIDEO_MODE == 0) ? 12'd1024 : 12'd720;
-    localparam [11:0] V_FP    = (VIDEO_MODE == 0) ? 12'd1   : 12'd5;
-    localparam [11:0] V_SYNC  = (VIDEO_MODE == 0) ? 12'd3   : 12'd5;
-    localparam [11:0] V_TOT   = (VIDEO_MODE == 0) ? 12'd1066 : 12'd750;
+    localparam [11:0] H_ACT   = (VIDEO_MODE == 2) ? 12'd640  : 12'd1280;
+    localparam [11:0] H_FP    = (VIDEO_MODE == 0) ? 12'd48   : (VIDEO_MODE == 1) ? 12'd110  : 12'd24;
+    localparam [11:0] H_SYNC  = (VIDEO_MODE == 0) ? 12'd112  : (VIDEO_MODE == 1) ? 12'd40   : 12'd64;
+    localparam [11:0] H_TOT   = (VIDEO_MODE == 0) ? 12'd1688 : (VIDEO_MODE == 1) ? 12'd1650 : 12'd840;
+    localparam [11:0] V_ACT   = (VIDEO_MODE == 0) ? 12'd1024 : (VIDEO_MODE == 1) ? 12'd720  : 12'd512;
+    localparam [11:0] V_FP    = (VIDEO_MODE == 0) ? 12'd1    : (VIDEO_MODE == 1) ? 12'd5    : 12'd3;
+    localparam [11:0] V_SYNC  = (VIDEO_MODE == 0) ? 12'd3    : (VIDEO_MODE == 1) ? 12'd5    : 12'd4;
+    localparam [11:0] V_TOT   = (VIDEO_MODE == 0) ? 12'd1066 : (VIDEO_MODE == 1) ? 12'd750  : 12'd536;
 
     reg [11:0] h_cnt = 12'd0;
     reg [11:0] v_cnt = 12'd0;
@@ -98,8 +101,8 @@ module smoke_tp20k_top #(
             vid_vs <= (v_cnt >= (V_ACT + V_FP)) && (v_cnt < (V_ACT + V_FP + V_SYNC));
             vid_de <= (h_cnt < H_ACT) && (v_cnt < V_ACT);
 
-            // 8 vertical SMPTE-like bars (160 px each across 1280 px)
-            case (h_cnt[10:7])
+            // 8 vertical SMPTE-like bars (160 px each across 1280 px, 80 px each across 640 px)
+            case ((VIDEO_MODE == 2) ? h_cnt[9:6] : h_cnt[10:7])
                 4'd0: begin vid_r <= 8'hEB; vid_g <= 8'hEB; vid_b <= 8'hEB; end // White
                 4'd1: begin vid_r <= 8'hEB; vid_g <= 8'hEB; vid_b <= 8'h10; end // Yellow
                 4'd2: begin vid_r <= 8'h10; vid_g <= 8'hEB; vid_b <= 8'hEB; end // Cyan
@@ -116,6 +119,7 @@ module smoke_tp20k_top #(
         .pix_clk     (pix_clk),
         .clk_tmds_5x (clk_tmds_5x),
         .rst_n       (rst_pix_n),
+        .rst_oser_n  (rst_hdmi_n),
         .hsync_in    (vid_hs),
         .vsync_in    (vid_vs),
         .de_in       (vid_de),

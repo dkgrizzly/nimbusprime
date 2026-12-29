@@ -14,7 +14,8 @@ module nimbus_machine #(
     parameter integer CLK_DIV3         = 0,
     parameter integer ENABLE_FPU       = 1,
     parameter integer AUDIO_DAC_PT8211 = 0,
-    parameter integer CLK_MHZ          = 25
+    parameter integer CLK_MHZ          = 25,
+    parameter integer VIDEO_MODE       = 0
 ) (
     input  wire        clk_cpu,          // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -289,7 +290,8 @@ module nimbus_machine #(
     );
 
     nimbus_vga #(
-        .OSD_COMPACT (OSD_COMPACT)
+        .OSD_COMPACT (OSD_COMPACT),
+        .VIDEO_MODE  (VIDEO_MODE)
     ) u_vga (
         .clk_cpu        (clk_cpu),
         .rst_n          (rst_n),

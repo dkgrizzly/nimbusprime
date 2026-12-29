@@ -15,7 +15,8 @@ module nimbusprime_soc #(
     parameter integer BOOT_ADDR_BITS = 9,
     parameter integer ENABLE_FPU     = 1,
     parameter integer SIM_FAST_CHIRP = 0,
-    parameter integer SOC_CLK_MHZ    = 18
+    parameter integer SOC_CLK_MHZ    = 18,
+    parameter integer VIDEO_MODE     = 0
 ) (
     input  wire        clk_25,
     input  wire        rst_n,
@@ -749,7 +750,8 @@ module nimbusprime_soc #(
         .CLK_DIV3         (0),
         .ENABLE_FPU       (ENABLE_FPU),
         .AUDIO_DAC_PT8211 (1),
-        .CLK_MHZ          (SOC_CLK_MHZ)
+        .CLK_MHZ          (SOC_CLK_MHZ),
+        .VIDEO_MODE       (VIDEO_MODE)
     ) u_nimbus (
         .clk_cpu              (clk_25),
         .rst_n                (rst_n),
