@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// NimbusPrime — GW2A-18C Resource Budget Synthesis Probe (M1)
-// Instantiates Hazard3 + 8 KB boot_sram + 4 KB icache_xip + nimbus_machine (Option A) +
-// nimbus_ahb_bridge + ulpi_usb_host + eth_mac + spi_master + gpio_ctrl + timer_irq
-// to measure exact GowinSynthesis LUT4 / ALU / FF / BSRAM / SSRAM / DSP utilization.
+// NimbusPrime — GW2A-18C Resource Budget Synthesis Probe (M2: includes QuickDDR3 + ddr3_arbiter + MicroSD SPI)
 
 `timescale 1ns / 1ps
 
@@ -12,19 +9,32 @@ module budget_probe_top (
     output wire [5:0]  led_n,
     output wire        uart_tx,
     input  wire        uart_rx,
+
+    // Onboard SPI Flash + Core MicroSD SPI
     output wire        spi_cs_n,
     output wire        spi_clk,
     output wire        spi_mosi,
     input  wire        spi_miso,
+    output wire        sd_cs_n,
+    output wire        sd_clk,
+    output wire        sd_mosi,
+    input  wire        sd_miso,
+    input  wire        sd_cd_n,
+
+    // Dock HDMI
     output wire        tmds_clk_p,
     output wire        tmds_clk_n,
     output wire [2:0]  tmds_d_p,
     output wire [2:0]  tmds_d_n,
+
+    // Dock USB3317 ULPI
     input  wire        ulpi_clk,
     input  wire        ulpi_dir,
     input  wire        ulpi_nxt,
     output wire        ulpi_stp,
     inout  wire [7:0]  ulpi_data,
+
+    // Dock RTL8201F Ethernet
     inout  wire        eth_mdio,
     output wire        eth_mdc,
     input  wire [3:0]  eth_rxd,
@@ -38,11 +48,32 @@ module budget_probe_top (
     input  wire        eth_col,
     input  wire        eth_crs,
     output wire        phy_rst_n,
+
+    // Dock PT8211 Audio
     output wire        hp_bck,
     output wire        hp_ws,
     output wire        hp_din,
-    output wire        pa_en
+    output wire        pa_en,
+
+    // Core 128 MB DDR3
+    output wire        ddr_ck_p,
+    output wire        ddr_ck_n,
+    output wire        ddr_reset_n,
+    output wire        ddr_cke,
+    output wire        ddr_cs_n,
+    output wire        ddr_ras_n,
+    output wire        ddr_cas_n,
+    output wire        ddr_we_n,
+    output wire        ddr_odt,
+    output wire [2:0]  ddr_ba,
+    output wire [13:0] ddr_addr,
+    output wire [1:0]  ddr_dm,
+    inout  wire [15:0] ddr_dq,
+    inout  wire [1:0]  ddr_dqs_p,
+    inout  wire [1:0]  ddr_dqs_n
 );
+
+    assign ddr_addr[13] = 1'b0;
 
     wire clk_150_u, clk_25, pix_clk, clk_tmds_5x;
     wire pll_locked, rst_n, rst_pix_n;
@@ -60,6 +91,69 @@ module budget_probe_top (
         .phy_rst_n   (phy_rst_n)
     );
 
+    // QuickDDR3 (GW2A, 128 MB, ASYNC_CLK=1 -> usr_clk=clk_25)
+    wire         ddr_clk_u, ddr_rst_u, ddr_pll_lock_u;
+    wire         ddr_init_done, ddr_calib_err;
+    wire [31:0]  ddr_calib_info;
+    wire         ddr_req_valid, ddr_req_ready, ddr_req_we;
+    wire [22:0]  ddr_req_addr;
+    wire [127:0] ddr_req_wdata, ddr_rd_data;
+    wire [15:0]  ddr_req_wstrb;
+    wire         ddr_rd_valid, ddr_rd_ready;
+
+    quickddr3 #(
+        .PHY_FAMILY ("GW2A"),
+        .DEVICE     ("GW2A-18C"),
+        .FREQ_MODE  (0),
+        .LOOKAHEAD  (0),
+        .ASYNC_CLK  (1),
+        .ROW_BITS   (13),
+        .COL_BITS   (10),
+        .BA_BITS    (3),
+        .LANES      (2),
+        .TAG_BITS   (4),
+        .ADDR_MAP   ("RBC"),
+        .DENSITY_GB (1),
+        .SIM_FAST   (0)
+    ) u_qddr3 (
+        .clkin       (clk_27),
+        .rst_n       (btn_n),
+        .clk_out     (ddr_clk_u),
+        .rst_out     (ddr_rst_u),
+        .pll_lock    (ddr_pll_lock_u),
+        .usr_clk     (clk_25),
+        .usr_rst     (~rst_n),
+        .init_done   (ddr_init_done),
+        .calib_err   (ddr_calib_err),
+        .calib_info  (ddr_calib_info),
+        .req_valid   (ddr_req_valid),
+        .req_ready   (ddr_req_ready),
+        .req_we      (ddr_req_we),
+        .req_addr    (ddr_req_addr),
+        .req_wdata   (ddr_req_wdata),
+        .req_wstrb   (ddr_req_wstrb),
+        .req_tag     (4'd0),
+        .rd_valid    (ddr_rd_valid),
+        .rd_ready    (ddr_rd_ready),
+        .rd_data     (ddr_rd_data),
+        .rd_tag      (),
+        .ddr_ck_p    (ddr_ck_p),
+        .ddr_ck_n    (ddr_ck_n),
+        .ddr_reset_n (ddr_reset_n),
+        .ddr_cke     (ddr_cke),
+        .ddr_cs_n    (ddr_cs_n),
+        .ddr_ras_n   (ddr_ras_n),
+        .ddr_cas_n   (ddr_cas_n),
+        .ddr_we_n    (ddr_we_n),
+        .ddr_odt     (ddr_odt),
+        .ddr_ba      (ddr_ba),
+        .ddr_addr    (ddr_addr[12:0]),
+        .ddr_dm      (ddr_dm),
+        .ddr_dq      (ddr_dq),
+        .ddr_dqs_p   (ddr_dqs_p),
+        .ddr_dqs_n   (ddr_dqs_n)
+    );
+
     // Hazard3 RV32IC + Zifencei
     wire [31:0] i_haddr, d_haddr, d_hwdata, i_hrdata, d_hrdata, i_hwdata_u;
     wire [1:0]  i_htrans, d_htrans;
@@ -69,8 +163,7 @@ module budget_probe_top (
     wire        i_hwrite, d_hwrite, i_hmastlock, d_hmastlock, d_hexcl;
     wire        i_hready, i_hresp, d_hready, d_hresp;
     wire        fence_i_vld, fence_d_vld;
-    wire        timer_irq_to_cpu, gpio_btn_irq, uart_rx_irq, eth_irq_out, usb_irq_out;
-    wire        nmb_irq_u;
+    wire        timer_irq_to_cpu, gpio_btn_irq, uart_rx_irq, eth_irq_out, usb_irq_out, nmb_irq_u;
     wire [15:0] irq_to_cpu = {11'd0, nmb_irq_u, eth_irq_out, usb_irq_out, uart_rx_irq, gpio_btn_irq};
 
     reg fence_i_q = 1'b0;
@@ -169,7 +262,7 @@ module budget_probe_top (
         .timer_irq                  (timer_irq_to_cpu)
     );
 
-    // Simple AHB-Lite decoder across all planned peripherals
+    // Instruction AHB Mux
     wire        i_sel_ic   = i_haddr[31];
     reg         i_sel_ic_q = 1'b0;
     wire [31:0] ia_hrdata, ic_hrdata;
@@ -182,15 +275,18 @@ module budget_probe_top (
     assign i_hready = ia_hready & ic_hready;
     assign i_hresp  = ia_hresp  | ic_hresp;
 
+    // Data AHB Decoder
     wire d_sel_sram = (d_haddr[31:16] == 16'h0000);
     wire d_sel_tim  = (d_haddr[31:12] == 20'h10000);
     wire d_sel_gpio = (d_haddr[31:12] == 20'h10001);
     wire d_sel_spi  = (d_haddr[31:12] == 20'h10002);
+    wire d_sel_sd   = (d_haddr[31:12] == 20'h10003);
     wire d_sel_eth  = (d_haddr[31:12] == 20'h10005);
     wire d_sel_nmb  = (d_haddr[31:12] == 20'h10006);
     wire d_sel_osd  = (d_haddr[31:14] == 18'h04002);
     wire d_sel_rom  = (d_haddr[31:16] == 16'h1001);
     wire d_sel_usb  = (d_haddr[31:12] == 20'h20000);
+    wire d_sel_ddr  = d_haddr[31];
 
     reg [3:0] d_slv_q = 4'd0;
     always @(posedge clk_25 or negedge rst_n) begin
@@ -200,23 +296,27 @@ module budget_probe_top (
             else if (d_sel_tim)  d_slv_q <= 4'd2;
             else if (d_sel_gpio) d_slv_q <= 4'd3;
             else if (d_sel_spi)  d_slv_q <= 4'd4;
+            else if (d_sel_sd)   d_slv_q <= 4'd8;
             else if (d_sel_eth)  d_slv_q <= 4'd5;
             else if (d_sel_nmb || d_sel_osd || d_sel_rom) d_slv_q <= 4'd6;
             else if (d_sel_usb)  d_slv_q <= 4'd7;
+            else if (d_sel_ddr)  d_slv_q <= 4'd9;
             else                 d_slv_q <= 4'd0;
         end
     end
 
-    wire [31:0] sram_hrdata, tim_hrdata, gpio_hrdata, spi_hrdata, eth_hrdata, nmb_hrdata, usb_hrdata;
-    wire        sram_hrdy, tim_hrdy, gpio_hrdy, spi_hrdy, eth_hrdy, nmb_hrdy, usb_hrdy;
+    wire [31:0] sram_hrdata, tim_hrdata, gpio_hrdata, spi_hrdata, sd_hrdata, eth_hrdata, nmb_hrdata, usb_hrdata, ddr_hrdata;
+    wire        sram_hrdy, tim_hrdy, gpio_hrdy, spi_hrdy, sd_hrdy, eth_hrdy, nmb_hrdy, usb_hrdy, ddr_hrdy;
     assign d_hrdata = (d_slv_q == 4'd1) ? sram_hrdata :
                       (d_slv_q == 4'd2) ? tim_hrdata  :
                       (d_slv_q == 4'd3) ? gpio_hrdata :
                       (d_slv_q == 4'd4) ? spi_hrdata  :
+                      (d_slv_q == 4'd8) ? sd_hrdata   :
                       (d_slv_q == 4'd5) ? eth_hrdata  :
                       (d_slv_q == 4'd6) ? nmb_hrdata  :
-                      (d_slv_q == 4'd7) ? usb_hrdata  : 32'd0;
-    assign d_hready = sram_hrdy & tim_hrdy & gpio_hrdy & spi_hrdy & eth_hrdy & nmb_hrdy & usb_hrdy;
+                      (d_slv_q == 4'd7) ? usb_hrdata  :
+                      (d_slv_q == 4'd9) ? ddr_hrdata  : 32'd0;
+    assign d_hready = sram_hrdy & tim_hrdy & gpio_hrdy & spi_hrdy & sd_hrdy & eth_hrdy & nmb_hrdy & usb_hrdy & ddr_hrdy;
     assign d_hresp  = 1'b0;
 
     boot_sram #(.INIT_HEX(""), .ADDR_BITS(11), .PORTB_SHARED_RW(1)) u_sram (
@@ -228,9 +328,9 @@ module budget_probe_top (
         .db_hrdata(sram_hrdata), .db_hreadyout(sram_hrdy), .db_hresp()
     );
 
-    wire        ic_mem_req, ic_mem_we_u, ic_mem_burst_u;
-    wire [26:2] ic_mem_addr_u;
-    wire [31:0] ic_mem_wdata_u;
+    wire        ic_mem_req, ic_mem_we_u, ic_mem_burst_u, ic_mem_rvalid, ic_mem_ready;
+    wire [26:2] ic_mem_addr;
+    wire [31:0] ic_mem_wdata_u, ic_mem_rdata;
     wire [3:0]  ic_mem_wstrb_u;
     icache_xip #(.MEM_ADDR_W(27)) u_icache (
         .clk(clk_25), .rst_n(rst_n),
@@ -238,18 +338,40 @@ module budget_probe_top (
         .hrdata(ic_hrdata), .hreadyout(ic_hready), .hresp(ic_hresp),
         .flush(fence_i_q),
         .mem_req(ic_mem_req), .mem_we(ic_mem_we_u), .mem_burst(ic_mem_burst_u),
-        .mem_addr(ic_mem_addr_u), .mem_wdata(ic_mem_wdata_u), .mem_wstrb(ic_mem_wstrb_u),
-        .mem_rdata({led_n[0], 31'h1234567}), .mem_rvalid(ic_mem_req), .mem_ready(1'b1)
+        .mem_addr(ic_mem_addr), .mem_wdata(ic_mem_wdata_u), .mem_wstrb(ic_mem_wstrb_u),
+        .mem_rdata(ic_mem_rdata), .mem_rvalid(ic_mem_rvalid), .mem_ready(ic_mem_ready)
+    );
+
+    wire        nmb_ext_req, nmb_ext_we, nmb_ext_done;
+    wire [18:0] nmb_ext_addr;
+    wire [31:0] nmb_ext_wdata, nmb_ext_rdata;
+    wire [3:0]  nmb_ext_wstrb;
+
+    ddr3_arbiter #(.MEM_ADDR_W(27)) u_arb (
+        .clk(clk_25), .rst_n(rst_n),
+        .ic_req(ic_mem_req), .ic_addr(ic_mem_addr), .ic_rdata(ic_mem_rdata),
+        .ic_rvalid(ic_mem_rvalid), .ic_ready(ic_mem_ready),
+        .nmb_req(nmb_ext_req), .nmb_we(nmb_ext_we), .nmb_dword_addr(nmb_ext_addr),
+        .nmb_wdata(nmb_ext_wdata), .nmb_wstrb(nmb_ext_wstrb), .nmb_rdata(nmb_ext_rdata), .nmb_done(nmb_ext_done),
+        .cpu_hsel(d_sel_ddr), .cpu_htrans(d_htrans), .cpu_hwrite(d_hwrite), .cpu_hsize(d_hsize),
+        .cpu_haddr(d_haddr), .cpu_hwdata(d_hwdata), .cpu_hready_in(d_hready),
+        .cpu_hrdata(ddr_hrdata), .cpu_hreadyout(ddr_hrdy), .cpu_hresp(),
+        .ddr_init_done(ddr_init_done),
+        .ddr_req_valid(ddr_req_valid), .ddr_req_ready(ddr_req_ready),
+        .ddr_req_we(ddr_req_we), .ddr_req_addr(ddr_req_addr),
+        .ddr_req_wdata(ddr_req_wdata), .ddr_req_wstrb(ddr_req_wstrb),
+        .ddr_rd_valid(ddr_rd_valid), .ddr_rd_ready(ddr_rd_ready), .ddr_rd_data(ddr_rd_data)
     );
 
     wire led_r, led_g, led_b, u_rst_u, uh_rst_u, e_rst_u;
-    assign led_n = ~{pll_locked, rst_n, ic_mem_req, led_b, led_g, led_r};
+    assign led_n = ~{pll_locked, ddr_init_done, ddr_calib_err, led_b, led_g, led_r};
 
-    gpio_ctrl #(.CLK_MHZ(25), .BTN_ACTIVE_LOW(1), .LED_ACTIVE_LOW(0)) u_gpio (
+    gpio_ctrl #(.CLK_MHZ(25), .BTN_ACTIVE_LOW(1), .LED_ACTIVE_LOW(0), .ENABLE_PWM(0)) u_gpio (
         .clk(clk_25), .rst_n(rst_n),
         .hsel(d_sel_gpio), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(gpio_hrdata), .hreadyout(gpio_hrdy), .hresp(),
-        .button(btn_n), .led_red(led_r), .led_green(led_g), .led_blue(led_b),
+        .button(btn_n), .sd_cd_n(sd_cd_n),
+        .led_red(led_r), .led_green(led_g), .led_blue(led_b),
         .usb_rst_n(u_rst_u), .uhub_rst_n(uh_rst_u), .eth_rst_n(e_rst_u),
         .gpio_btn_irq(gpio_btn_irq), .uart_rx_irq(uart_rx_irq),
         .uart_txd(uart_tx), .uart_rxd(uart_rx)
@@ -262,7 +384,7 @@ module budget_probe_top (
         .clk(clk_25), .rst_n(rst_n),
         .hsel(d_sel_tim), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(tim_hrdata), .hreadyout(tim_hrdy), .hresp(),
-        .dcm_locked(pll_locked), .mem_init_done(1'b1),
+        .dcm_locked(pll_locked), .mem_init_done(ddr_init_done),
         .flush_i(flush_i_u), .flush_d(flush_d_u), .soft_reset_req(soft_rst_u),
         .lpddr_rd_tap(dram_tap_u),
         .irq_in(irq_to_cpu), .irq_out(tim_irq_out_u), .timer_irq_out(timer_irq_to_cpu)
@@ -273,6 +395,13 @@ module budget_probe_top (
         .hsel(d_sel_spi), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(spi_hrdata), .hreadyout(spi_hrdy), .hresp(),
         .spi_cs_n(spi_cs_n), .spi_clk(spi_clk), .spi_mosi(spi_mosi), .spi_miso(spi_miso)
+    );
+
+    spi_master u_sd_spi (
+        .clk(clk_25), .rst_n(rst_n),
+        .hsel(d_sel_sd), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
+        .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(sd_hrdata), .hreadyout(sd_hrdy), .hresp(),
+        .spi_cs_n(sd_cs_n), .spi_clk(sd_clk), .spi_mosi(sd_mosi), .spi_miso(sd_miso)
     );
 
     wire [3:0] eth_txd_hi_u;
@@ -294,7 +423,7 @@ module budget_probe_top (
     wire [26:2] usb_dma_addr;
     wire [31:0] usb_dma_wd0, usb_dma_wd1, usb_dma_wd2, usb_dma_wd3;
     wire [3:0]  usb_dma_ws0, usb_dma_ws1, usb_dma_ws2, usb_dma_ws3;
-    ulpi_usb_host #(.MEM_ADDR_W(27)) u_usb (
+    ulpi_usb_host #(.MEM_ADDR_W(27), .ENABLE_DMA(0), .ENABLE_DBG_TRACE(0), .TX_READBACK(0)) u_usb (
         .clk(clk_25), .rst_n(rst_n),
         .hsel(d_sel_usb), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(usb_hrdata), .hreadyout(usb_hrdy), .hresp(),
@@ -348,6 +477,7 @@ module budget_probe_top (
     wire        dbg_halt;
     wire [7:0]  dbg_mcu80, dbg_reg92;
     wire        vid_hsync, vid_vsync, vid_de, vid_frame_tick;
+    wire [7:0]  vid_r, vid_g, vid_b;
 
     nimbus_ahb_bridge u_nmb_br (
         .clk_50(clk_25), .clk_25(clk_25), .rst_n(rst_n),
@@ -388,20 +518,22 @@ module budget_probe_top (
         .nimbus_irq(nmb_irq_u)
     );
 
-    wire        nmb_ext_req, nmb_ext_we;
-    wire [18:0] nmb_ext_addr;
-    wire [31:0] nmb_ext_wdata;
-    wire [3:0]  nmb_ext_wstrb;
-    wire [7:0]  vid_r, vid_g, vid_b;
     wire signed [15:0] dbg_pcm_l, dbg_pcm_r;
     wire        audio_adclrc_u;
+
+`ifdef DISABLE_FPU
+    localparam integer FPU_EN_CFG = 0;
+`else
+    localparam integer FPU_EN_CFG = 1;
+`endif
 
     nimbus_machine #(
         .BIOS_IN_EXT  (1),
         .L1_ADDR_BITS (10),
         .OSD_COMPACT  (1),
         .MCLK_USB_12M (0),
-        .CLK_DIV3     (0)
+        .CLK_DIV3     (0),
+        .ENABLE_FPU   (FPU_EN_CFG)
     ) u_nimbus (
         .clk_cpu(clk_25), .rst_n(rst_n),
         .cpu_hold_rst(cpu_hold_rst), .pace_8mhz_en(pace_8mhz_en), .ram_1536k_en(ram_1536k_en),
@@ -433,7 +565,7 @@ module budget_probe_top (
         .sasi_host_resp_status(sasi_host_resp_status), .sasi_host_resp_more(sasi_host_resp_more),
         .sasi_buf_wr(sasi_buf_wr), .sasi_buf_addr(sasi_buf_addr), .sasi_buf_wdata(sasi_buf_wdata), .sasi_buf_rdata(sasi_buf_rdata),
         .ext_req(nmb_ext_req), .ext_we(nmb_ext_we), .ext_dword_addr(nmb_ext_addr),
-        .ext_wdata(nmb_ext_wdata), .ext_wstrb(nmb_ext_wstrb), .ext_rdata(32'd0), .ext_done(nmb_ext_req),
+        .ext_wdata(nmb_ext_wdata), .ext_wstrb(nmb_ext_wstrb), .ext_rdata(nmb_ext_rdata), .ext_done(nmb_ext_done),
         .pix_clk(pix_clk), .pix_rst_n(rst_pix_n),
         .vid_hsync(vid_hsync), .vid_vsync(vid_vsync), .vid_de(vid_de),
         .vid_r(vid_r), .vid_g(vid_g), .vid_b(vid_b), .vid_frame_tick(vid_frame_tick),

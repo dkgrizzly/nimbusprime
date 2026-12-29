@@ -9,7 +9,8 @@
 module nimbus_core #(
     parameter integer BIOS_IN_EXT  = 0,
     parameter integer L1_ADDR_BITS = 12,
-    parameter integer CLK_DIV3     = 0  // 0 = 25 MHz (G2), 1 = 16.667 MHz (50/3 MHz, G1)
+    parameter integer CLK_DIV3     = 0, // 0 = 25 MHz, 1 = 16.667 MHz
+    parameter integer ENABLE_FPU   = 1  // 1 = 8087 ESC trap enabled, 0 = compile out 8087 hook
 ) (
     input  wire        clk,             // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -180,6 +181,8 @@ module nimbus_core #(
     assign cpu_ce   = biu_ce && biu_ce186;
     assign dbg_halt = cpu_halt;
 
+    wire fpu_en_eff = (ENABLE_FPU != 0) ? fpu_en : 1'b0;
+
     Next186_CPU u_cpu (
         .ADDR        (cpu_addr),
         .DIN         (cpu_din),
@@ -191,7 +194,7 @@ module nimbus_core #(
         .SYNC_NMI    (ext_sync_nmi),
         .RST         (cpu_in_reset),
         .ESC_TRAP    (pcb_esc_trap),
-        .FPU_EN      (fpu_en),
+        .FPU_EN      (fpu_en_eff),
         .MREQ        (cpu_mreq),
         .IORQ        (cpu_iorq),
         .INTA        (cpu_inta),

@@ -43,6 +43,19 @@ foreach d [split $inc_dirs ";"] {
 file mkdir $out_dir
 create_project -name $proj -dir $out_dir -pn GW2A-LV18PG256C8/I7 -device_version C -force
 
+if {$vdefs ne ""} {
+    set defs_file [file normalize [file join $out_dir "${proj}_defs.v"]]
+    set df [open $defs_file w]
+    foreach d [split $vdefs ";, "] {
+        set d [string trim $d]
+        if {$d ne ""} {
+            puts $df "`define $d 1"
+        }
+    }
+    close $df
+    add_file $defs_file
+}
+
 foreach f $abs_srcs {
     add_file $f
 }
@@ -65,7 +78,7 @@ if {[llength $abs_incs] > 0} {
     set_option -include_path [join $abs_incs ";"]
 }
 if {$vdefs ne ""} {
-    set_option -verilog_define $vdefs
+    set_option -multi_file_compilation_unit 1
 }
 
 if {$mode eq "syn"} {

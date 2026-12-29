@@ -43,19 +43,39 @@ module nimbus_fdc_if (
     output wire [7:0] buf_host_rdata
 );
 
-    // 512-byte sector buffer (single unified write block for ISE BRAM inference)
-    reg [7:0] sec_buf [0:511];
-    assign buf_host_rdata = sec_buf[buf_host_addr];
-
-    wire fdc_cpu_buf_wr = io_wr && !io_is_400 && (io_reg == 2'd3) && (st == F_WR_XFER) && drq_r;
+    wire       fdc_cpu_buf_wr  = io_wr && !io_is_400 && (io_reg == 2'd3) && (st == F_WR_XFER) && drq_r;
+    wire       fdc_cpu_rd_step = io_rd && !io_is_400 && (io_reg == 2'd3) && (st == F_RD_XFER) && drq_r;
+    wire [8:0] cpu_buf_addr    = (st == F_RD_WAIT && host_done) ? 9'd0
+                               : (fdc_cpu_rd_step ? (byte_idx[8:0] + 9'd1) : byte_idx[8:0]);
     reg [7:0] id_field [0:5];
 
-    always @(posedge clk) begin
-        if (buf_host_wr)
-            sec_buf[buf_host_addr] <= buf_host_wdata;
-        else if (fdc_cpu_buf_wr)
-            sec_buf[byte_idx[8:0]] <= io_wdata;
+    wire [7:0] ram_cpu_rdata;
+    dp_bram_512x8 u_sec_buf (
+        .clk    (clk),
+        .we_a   (buf_host_wr),
+        .addr_a (buf_host_addr),
+        .din_a  (buf_host_wdata),
+        .dout_a (buf_host_rdata),
+        .we_b   (fdc_cpu_buf_wr),
+        .addr_b (cpu_buf_addr),
+        .din_b  (io_wdata),
+        .dout_b (ram_cpu_rdata)
+    );
+
+    reg       cpu_fwd_en;
+    reg [7:0] cpu_fwd_val;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cpu_fwd_en  <= 1'b0;
+            cpu_fwd_val <= 8'd0;
+        end else if ((st == F_RD_WAIT && host_done) && buf_host_wr && (buf_host_addr == 9'd0)) begin
+            cpu_fwd_en  <= 1'b1;
+            cpu_fwd_val <= buf_host_wdata;
+        end else begin
+            cpu_fwd_en  <= 1'b0;
+        end
     end
+    wire [7:0] cpu_rd_byte = cpu_fwd_en ? cpu_fwd_val : ram_cpu_rdata;
 
     wire cur_drv   = reg400[1]; // Bit 1 = drive B, bit 0 = drive A
     wire cur_side  = reg400[4];
@@ -99,7 +119,7 @@ module nimbus_fdc_if (
                 2'd0: io_rdata = status_live;
                 2'd1: io_rdata = track_reg;
                 2'd2: io_rdata = sector_reg;
-                2'd3: io_rdata = (st == F_RD_XFER) ? sec_buf[byte_idx[8:0]] :
+                2'd3: io_rdata = (st == F_RD_XFER) ? cpu_rd_byte :
                                  (st == F_RD_ADDR) ? id_field[byte_idx[2:0]] : data_reg;
             endcase
         end

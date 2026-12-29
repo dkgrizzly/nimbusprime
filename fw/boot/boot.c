@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* NimbusPrime Stage-1 Bootloader (2 KB in 8 KB boot_sram; adapted for DDR3 in M2)
- *   1. Configures UART (115200 @ 25 MHz) & prints "[BOOT] "
- *   2. Waits for DDR3 init
- *   3. Loads PNFW Stage-2 control firmware from SPI flash -> DDR3
- *   4. Verifies FNV-1a checksum, issues fence.i, and jumps to DDR3 XIP entry */
+/* NimbusPrime Stage-1 Bootloader (2 KB in 8 KB boot_sram)
+ *   1. Configures UART (115200 @ 25.000 MHz) & prints "[TP20K-BOOT] "
+ *   2. Waits for QuickDDR3 calibration & runs 4-word scratch test at 0x801F_F000
+ *   3. Loads PNFW Stage-2 control firmware from SPI flash 0x1C0000 -> DDR3 0x8019_0000
+ *   4. Verifies FNV-1a checksum, issues fence.i, and jumps to 0x8019_0000 */
 
 #include <stdint.h>
 
 #define REG32(a)      (*(volatile uint32_t *)(uintptr_t)(a))
 
 #define SYS_STAT      REG32(0x10000004u)
-#define SYS_RD_TAP    REG32(0x10000028u)
 #define SYS_MEM_DONE  (1u << 1)
 
 #define GPIO_OUT      REG32(0x10001000u)
@@ -23,10 +22,10 @@
 #define SPI_TX        REG32(0x10002008u)
 
 #define PNFW_MAGIC    0x504E4657u /* "PNFW" */
-#define PNFW_SPI_OFF  0x000C0000u
+#define PNFW_SPI_OFF  0x001C0000u
 #define PNFW_DST_ADDR 0x80190000u
-#define PNFW_MAX_LEN  0x0000FFE0u
-#define LPDDR_CAL_SCR 0x801FF000u
+#define PNFW_MAX_LEN  0x0003FFE0u
+#define DDR3_CAL_SCR  0x801FF000u
 
 static void u_putc(char c)
 {
@@ -78,42 +77,32 @@ static uint32_t fnv1a_32(uint32_t addr, uint32_t len)
     return h;
 }
 
-static void lpddr_calibrate(void)
+static void ddr3_wait_and_test(void)
 {
     while ((SYS_STAT & SYS_MEM_DONE) == 0u) {
     }
     static const uint32_t pat[4] = {
         0xA55A1234u, 0x5AA5F00Du, 0xDEADBEEFu, 0xCAFEBABEu
     };
-    uint32_t best = 4u;
-    for (uint32_t pass = 0u; pass < 8u; ++pass) {
-        uint32_t tap = (pass == 0u) ? 4u : ((pass + 4u) & 7u);
-        SYS_RD_TAP = tap;
-        for (uint32_t i = 0u; i < 4u; ++i)
-            REG32(LPDDR_CAL_SCR + (i << 2)) = pat[i];
-        int ok = 1;
-        for (uint32_t i = 0u; i < 4u; ++i) {
-            if (REG32(LPDDR_CAL_SCR + (i << 2)) != pat[i])
-                ok = 0;
-        }
-        if (ok) {
-            best = tap;
-            break;
+    for (uint32_t i = 0u; i < 4u; ++i)
+        REG32(DDR3_CAL_SCR + (i << 2)) = pat[i];
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (REG32(DDR3_CAL_SCR + (i << 2)) != pat[i]) {
+            u_puts("DDR3 FAIL\n");
+            GPIO_OUT = (1u << 0);
+            for (;;) { }
         }
     }
-    SYS_RD_TAP = best;
-    u_puts("tap=");
-    u_putc((char)('0' + best));
-    u_putc(' ');
+    u_puts("DDR3 OK ");
 }
 
-void boot_g1_main(void)
+void boot_main(void)
 {
-    GPIO_OUT  = (1u << 2); /* Blue LED ON (active-low inverted in gpio_ctrl) */
-    UART_BAUD = 144u;      /* 16.667 MHz / 145 = 114943 baud (-0.22%) */
-    u_puts("\n[G1-BOOT] ");
+    GPIO_OUT  = (1u << 2); /* Blue LED ON */
+    UART_BAUD = 216u;      /* 25.000 MHz / 217 = 115207 baud */
+    u_puts("\n[TP20K-BOOT] ");
 
-    lpddr_calibrate();
+    ddr3_wait_and_test();
 
     uint8_t hdr[16];
     spi_read(PNFW_SPI_OFF, hdr, 16u);
@@ -123,11 +112,10 @@ void boot_g1_main(void)
 
     if (magic != PNFW_MAGIC || len == 0u || len > PNFW_MAX_LEN) {
         u_puts("BAD PNFW\n");
-        GPIO_OUT = (1u << 0); /* Red LED */
+        GPIO_OUT = (1u << 0);
         for (;;) { }
     }
 
-    /* Stream PNFW payload directly into LPDDR 0x8019_0000 */
     uint32_t off = 0u;
     SPI_CTRL = 1u;
     spi_xfer(0x03u);
@@ -147,7 +135,7 @@ void boot_g1_main(void)
 
     if (fnv1a_32(PNFW_DST_ADDR, len) != sum) {
         u_puts("BAD SUM\n");
-        GPIO_OUT = (1u << 0); /* Red LED */
+        GPIO_OUT = (1u << 0);
         for (;;) { }
     }
 

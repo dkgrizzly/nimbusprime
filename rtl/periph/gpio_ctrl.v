@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune GPIO + Debug UART AHB-Lite Peripheral (0x1000_1000)
+// NimbusPrime GPIO + Debug UART + MicroSD Card Detect AHB-Lite Peripheral (0x1000_1000)
 
 `timescale 1ns / 1ps
 
 module gpio_ctrl #(
     parameter integer CLK_MHZ        = 25,
     parameter integer BTN_ACTIVE_LOW = 0,
-    parameter integer LED_ACTIVE_LOW = 1
+    parameter integer LED_ACTIVE_LOW = 1,
+    parameter integer ENABLE_PWM     = 0
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -24,6 +25,7 @@ module gpio_ctrl #(
 
     // External Pads & Interrupts
     input  wire        button,
+    input  wire        sd_cd_n,
     output wire        led_red,
     output wire        led_green,
     output wire        led_blue,
@@ -43,11 +45,12 @@ module gpio_ctrl #(
     reg        gpio_irq_en = 1'b0;
     reg        gpio_irq_stat = 1'b0;
     reg [15:0] baud_div = DEFAULT_BAUD_DIV;
-    reg [24:0] led_pwm = 25'd0;    // [24]=en, [23:16]=B, [15:8]=G, [7:0]=R
-    reg [12:0] pwm_cnt = 13'd0;    // ~6.1 kHz RGB PWM @ 25 MHz & 50 MHz
+    reg [24:0] led_pwm = 25'd0;
+    reg [12:0] pwm_cnt = 13'd0;
 
-    // Button synchronizer + edge detect
+    // Button & SD card-detect synchronizers
     reg [2:0] btn_sync = 3'b000;
+    reg [1:0] sd_cd_sync = 2'b11;
     wire btn_synced = btn_sync[1];
     wire btn_rising = btn_sync[1] && !btn_sync[2];
 
@@ -81,19 +84,20 @@ module gpio_ctrl #(
     always @(*) begin
         case (dph_addr[4:2])
             3'd0: hrdata = {25'd0, gpio_out};
-            3'd1: hrdata = {31'd0, btn_synced};
+            3'd1: hrdata = {30'd0, sd_cd_sync[1], btn_synced};
             3'd2: hrdata = {31'd0, gpio_irq_en};
             3'd3: hrdata = {31'd0, gpio_irq_stat};
             3'd4: hrdata = {23'd0, !rx_empty, rx_data};
             3'd5: hrdata = {28'd0, rx_full, rx_empty, tx_empty, tx_full};
             3'd6: hrdata = {16'd0, baud_div};
-            3'd7: hrdata = {7'd0, led_pwm};
+            3'd7: hrdata = (ENABLE_PWM != 0) ? {7'd0, led_pwm} : 32'd0;
         endcase
     end
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             btn_sync      <= 3'b000;
+            sd_cd_sync    <= 2'b11;
             gpio_out      <= 7'b000_0000;
             gpio_irq_en   <= 1'b0;
             gpio_irq_stat <= 1'b0;
@@ -104,8 +108,10 @@ module gpio_ctrl #(
             dph_write     <= 1'b0;
             dph_addr      <= 8'd0;
         end else begin
-            btn_sync <= {btn_sync[1:0], (BTN_ACTIVE_LOW != 0) ? ~button : button};
-            pwm_cnt  <= pwm_cnt + 13'd1;
+            btn_sync   <= {btn_sync[1:0], (BTN_ACTIVE_LOW != 0) ? ~button : button};
+            sd_cd_sync <= {sd_cd_sync[0], sd_cd_n};
+            if (ENABLE_PWM != 0)
+                pwm_cnt <= pwm_cnt + 13'd1;
 
             if (btn_rising)
                 gpio_irq_stat <= 1'b1;
@@ -116,7 +122,7 @@ module gpio_ctrl #(
                     3'd2: gpio_irq_en   <= hwdata[0];
                     3'd3: gpio_irq_stat <= gpio_irq_stat & ~hwdata[0];
                     3'd6: baud_div      <= hwdata[15:0];
-                    3'd7: led_pwm       <= hwdata[24:0];
+                    3'd7: if (ENABLE_PWM != 0) led_pwm <= hwdata[24:0];
                     default: ;
                 endcase
             end
@@ -130,16 +136,23 @@ module gpio_ctrl #(
         end
     end
 
-    wire [7:0] pwm_cmp = (CLK_MHZ >= 50) ? pwm_cnt[12:5] : pwm_cnt[11:4];
-    wire pwm_r_on = (led_pwm[7:0]   == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[7:0]);
-    wire pwm_g_on = (led_pwm[15:8]  == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[15:8]);
-    wire pwm_b_on = (led_pwm[23:16] == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[23:16]);
+    wire raw_r, raw_g, raw_b;
+    generate
+        if (ENABLE_PWM != 0) begin : gen_pwm
+            wire [7:0] pwm_cmp = (CLK_MHZ >= 50) ? pwm_cnt[12:5] : pwm_cnt[11:4];
+            wire pwm_r_on = (led_pwm[7:0]   == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[7:0]);
+            wire pwm_g_on = (led_pwm[15:8]  == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[15:8]);
+            wire pwm_b_on = (led_pwm[23:16] == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[23:16]);
+            assign raw_r = led_pwm[24] ? pwm_r_on : gpio_out[0];
+            assign raw_g = led_pwm[24] ? pwm_g_on : gpio_out[1];
+            assign raw_b = led_pwm[24] ? pwm_b_on : gpio_out[2];
+        end else begin : gen_no_pwm
+            assign raw_r = gpio_out[0];
+            assign raw_g = gpio_out[1];
+            assign raw_b = gpio_out[2];
+        end
+    endgenerate
 
-    wire raw_r = led_pwm[24] ? pwm_r_on : gpio_out[0];
-    wire raw_g = led_pwm[24] ? pwm_g_on : gpio_out[1];
-    wire raw_b = led_pwm[24] ? pwm_b_on : gpio_out[2];
-
-    // Active-LOW physical LEDs on G1, active-HIGH on G2
     assign led_red   = (LED_ACTIVE_LOW != 0) ? ~raw_r : raw_r;
     assign led_green = (LED_ACTIVE_LOW != 0) ? ~raw_g : raw_g;
     assign led_blue  = (LED_ACTIVE_LOW != 0) ? ~raw_b : raw_b;

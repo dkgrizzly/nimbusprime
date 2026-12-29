@@ -13,6 +13,6 @@ _start:
     addi    t0, t0, 4
     j       1b
 2:
-    call    boot_g1_main
+    call    boot_main
 3:
     j       3b

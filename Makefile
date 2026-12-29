@@ -9,8 +9,14 @@ IVERILOG       ?= iverilog
 VVP            ?= vvp
 VERILATOR      ?= verilator
 PYTHON         ?= python3
+RV_PREFIX      ?= riscv64-unknown-elf-
+RV_GCC         := $(RV_PREFIX)gcc
+RV_OBJCOPY     := $(RV_PREFIX)objcopy
+RV_SIZE        := $(RV_PREFIX)size
+RV_ARCH        := -march=rv32ic_zicsr_zifencei -mabi=ilp32
 NIMBUS_MEDIA_DIR ?=
 VIDEO_MODE     ?= 0
+ENABLE_FPU     ?= 1
 
 BUILD_DIR      := build
 
@@ -59,6 +65,7 @@ NIMBUS_M2_SRCS := \
 
 NIMBUS_M3_SRCS := \
 	$(NIMBUS_M2_SRCS) \
+	rtl/mem/dp_bram_512x8.v \
 	rtl/nimbus/nimbus_ay8910.v \
 	rtl/nimbus/nimbus_mouse_js.v \
 	rtl/nimbus/nimbus_via6522.v \
@@ -72,9 +79,19 @@ TP20K_SMOKE_SRCS := \
 	rtl/boards/tp20k/dvi_tx_gowin.v \
 	rtl/boards/tp20k/smoke_tp20k_top.v
 
+QUICKDDR3_SRCS := \
+	rtl/third_party/quickddr3/ddr3_phy_gw2a.v \
+	rtl/third_party/quickddr3/ddr3_pll_gw2a.v \
+	rtl/third_party/quickddr3/ddr3_calib.v \
+	rtl/third_party/quickddr3/ddr3_ctrl_core.v \
+	rtl/third_party/quickddr3/ddr3_top.v \
+	rtl/third_party/quickddr3/ddr3_async_adapter.v \
+	rtl/third_party/quickddr3/quickddr3.v
+
 BUDGET_PROBE_SRCS := \
 	$(HAZARD3_SRCS) \
 	$(NIMBUS_M3_SRCS) \
+	$(QUICKDDR3_SRCS) \
 	rtl/mem/boot_sram.v \
 	rtl/mem/icache_xip.v \
 	rtl/mem/spi_master.v \
@@ -88,6 +105,7 @@ BUDGET_PROBE_SRCS := \
 	rtl/periph/uart_dbg.v \
 	rtl/usb/dp_bram_256x32_cdc.v \
 	rtl/usb/ulpi_usb_host.v \
+	rtl/soc/ddr3_arbiter.v \
 	rtl/soc/nimbus_ahb_bridge.v \
 	rtl/boards/tp20k/tp20k_clock_reset.v \
 	rtl/boards/tp20k/dvi_tx_gowin.v \
@@ -98,9 +116,9 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m3-unit test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-unit test-m7-unit \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
-	bit-smoke-tp20k synth-budget-tp20k clean
+	boot-fw bit-smoke-tp20k synth-budget-tp20k clean
 
 help:
 	@echo "NimbusPrime targets (Tang Primer 20K Dock, GW2A-LV18PG256C8/I7):"
@@ -153,8 +171,22 @@ test-m2-vga-unit: $(BUILD_DIR)
 		rtl/video/nimbus_osd_font.v rtl/nimbus/nimbus_vga.v sim/tb/tb_nimbus_vga_unit.v
 	$(VVP) $(BUILD_DIR)/tb_nimbus_vga_unit.vvp
 
+test-m2-ddr3: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_ddr3_arbiter.vvp \
+		rtl/mem/icache_xip.v rtl/soc/ddr3_arbiter.v sim/models/quickddr3_sim.v sim/tb/tb_ddr3_arbiter.v
+	$(VVP) $(BUILD_DIR)/tb_ddr3_arbiter.vvp
+
+boot-fw: $(BUILD_DIR) fw/boot/start.S fw/boot/boot.c fw/boot/boot.ld
+	$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
+		-Wl,--no-warn-rwx-segments \
+		-T fw/boot/boot.ld fw/boot/start.S fw/boot/boot.c -lgcc -o $(BUILD_DIR)/boot.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot.elf $(BUILD_DIR)/boot.bin
+	$(RV_SIZE) $(BUILD_DIR)/boot.elf
+	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/boot.hex --words 2048 $(BUILD_DIR)/boot.bin
+
 test-m3-unit: $(BUILD_DIR)
 	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m3_unit.vvp \
+		rtl/mem/dp_bram_512x8.v \
 		rtl/nimbus/nimbus_ay8910.v \
 		rtl/nimbus/nimbus_mouse_js.v \
 		rtl/nimbus/nimbus_via6522.v \
@@ -207,6 +239,7 @@ synth-budget-tp20k: $(BUILD_DIR) $(BUDGET_PROBE_SRCS) tools/gowin_build.tcl
 	GOWIN_OUT_DIR=$(BUILD_DIR)/gowin_budget \
 	GOWIN_SRCS="$(BUDGET_PROBE_SRCS)" \
 	GOWIN_INC="rtl/third_party/hazard3;rtl/third_party/hazard3/arith" \
+	GOWIN_DEFS="$(if $(filter 0,$(ENABLE_FPU)),DISABLE_FPU,)" \
 	GOWIN_MODE=syn \
 	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
 

@@ -5,8 +5,11 @@
 `timescale 1ns / 1ps
 
 module ulpi_usb_host #(
-    parameter integer SIM_FAST_CHIRP = 0,
-    parameter integer MEM_ADDR_W     = 27
+    parameter integer SIM_FAST_CHIRP   = 0,
+    parameter integer MEM_ADDR_W       = 27,
+    parameter integer ENABLE_DMA       = 0,
+    parameter integer ENABLE_DBG_TRACE = 0,
+    parameter integer TX_READBACK      = 0
 ) (
     input  wire        clk,         // SoC bus clock (50 MHz on G2)
     input  wire        rst_n,
@@ -230,8 +233,8 @@ module ulpi_usb_host #(
     reg                  dma_bswap      = 1'b0;
     reg [1:0]            dma_lane       = 2'd0;
 
-    assign dma_busy      = (dma_state != DMA_IDLE);
-    assign wcb_drain_req = (dma_state == DMA_WCB_WAIT);
+    assign dma_busy      = (ENABLE_DMA != 0) && (dma_state != DMA_IDLE);
+    assign wcb_drain_req = (ENABLE_DMA != 0) && (dma_state == DMA_WCB_WAIT);
 
     wire [9:0] ahb_req_waddr   = haddr[11:2];
     assign     ahb_is_tx_req   = (ahb_req_waddr >= 10'h010 && ahb_req_waddr < 10'h020) ||
@@ -245,16 +248,16 @@ module ulpi_usb_host #(
                                  ((dph_addr >= 10'h010 && dph_addr < 10'h020) ||
                                   (dph_addr >= 10'h100 && dph_addr < 10'h180));
     wire [7:0] tx_dph_widx     = dph_addr[8] ? {1'b0, dph_addr[6:0]} : {4'd0, dph_addr[3:0]};
-    wire       tx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req && !dma_busy;
+    wire       tx_ahb_rd_now   = (TX_READBACK != 0) && hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req && !dma_busy;
     wire       rx_ahb_rd_now   = hready_in && hsel && htrans[1] && !hwrite && ahb_is_rx_req && !dma_busy;
 
-    wire       dma_tx_we_now   = (dma_state == DMA_TX_FILL) && dma_rvalid;
-    wire       dma_rx_rd_now   = (dma_state == DMA_RX_PRE) ||
-                                 ((dma_state == DMA_RX_CAP) && (dma_lane != 2'd3));
+    wire       dma_tx_we_now   = (ENABLE_DMA != 0) && (dma_state == DMA_TX_FILL) && dma_rvalid;
+    wire       dma_rx_rd_now   = (ENABLE_DMA != 0) && ((dma_state == DMA_RX_PRE) ||
+                                 ((dma_state == DMA_RX_CAP) && (dma_lane != 2'd3)));
     wire [7:0] dma_rx_rd_addr  = (dma_state == DMA_RX_PRE) ? dma_buf_word :
                                  (dma_buf_word + {6'd0, dma_lane} + 8'd1);
 
-    wire        tx_ram_en_a    = dma_busy ? dma_tx_we_now : (dph_is_tx_wr || tx_ahb_rd_now || tx_rd_retry);
+    wire        tx_ram_en_a    = dma_busy ? dma_tx_we_now : (dph_is_tx_wr || tx_ahb_rd_now || ((TX_READBACK != 0) && tx_rd_retry));
     wire        tx_ram_we_a    = dma_busy ? dma_tx_we_now : dph_is_tx_wr;
     wire [7:0]  tx_ram_addr_a  = dma_busy ? dma_buf_word :
                                  (dph_is_tx_wr ? tx_dph_widx :
@@ -269,7 +272,7 @@ module ulpi_usb_host #(
     reg [7:0]  tx_ram_addr_b = 8'd0;
     wire [31:0] tx_ram_rdata_b;
 
-    dp_bram_256x32_cdc u_tx_ram (
+    dp_bram_256x32_cdc #(.PORTA_RD(TX_READBACK)) u_tx_ram (
         .clk_a   (clk),
         .en_a    (tx_ram_en_a),
         .we_a    (tx_ram_we_a),
@@ -289,7 +292,7 @@ module ulpi_usb_host #(
     wire [31:0] rx_ram_rdata_a_unused;
     wire [31:0] rx_ram_rdata_b;
 
-    dp_bram_256x32_cdc u_rx_ram (
+    dp_bram_256x32_cdc #(.PORTA_RD(0)) u_rx_ram (
         .clk_a   (ulpi_clk),
         .en_a    (rx_ram_we_a),
         .we_a    (rx_ram_we_a),
@@ -540,23 +543,25 @@ module ulpi_usb_host #(
             end
 
             // Pipeline trace inputs by 1 cycle so ULPI IOB pads do not feed dbg_trace directly.
-            dbg_nxt_q   <= ulpi_nxt;
-            dbg_stp_q   <= 1'b0;
-            dbg_st_q    <= u_state;
-            dbg_tx_q    <= 8'd0;
-            dbg_rx_q    <= ulpi_rx_d;
-            dbg_idx_q   <= u_tx_idx[4:0];
-            dbg_en_q    <= (u_state != U_IDLE) && !cmd_is_phy && !doing_sof;
-            dbg_clr_q   <= (u_state == U_IDLE && ulpi_bus_idle && (req_sync[1] != cmd_ack_tog) && !cmd_is_phy && !sof_guard_q);
-            dbg_prev_st <= dbg_st_q;
+            if (ENABLE_DBG_TRACE != 0) begin
+                dbg_nxt_q   <= ulpi_nxt;
+                dbg_stp_q   <= 1'b0;
+                dbg_st_q    <= u_state;
+                dbg_tx_q    <= 8'd0;
+                dbg_rx_q    <= ulpi_rx_d;
+                dbg_idx_q   <= u_tx_idx[4:0];
+                dbg_en_q    <= (u_state != U_IDLE) && !cmd_is_phy && !doing_sof;
+                dbg_clr_q   <= (u_state == U_IDLE && ulpi_bus_idle && (req_sync[1] != cmd_ack_tog) && !cmd_is_phy && !sof_guard_q);
+                dbg_prev_st <= dbg_st_q;
 
-            if (dbg_clr_q) begin
-                dbg_wr_idx <= 5'd0;
-            end else if (dbg_en_q && dbg_wr_idx < 5'd16 &&
-                         ((dbg_st_q != dbg_prev_st) || ulpi_dir_q || dbg_nxt_q || dbg_stp_q)) begin
-                dbg_trace[dbg_wr_idx[3:0]] <= {ulpi_dir_q, dbg_nxt_q, dbg_stp_q, dbg_st_q[4:0],
-                                               dbg_tx_q, dbg_rx_q, dbg_st_q[5], 2'd0, dbg_idx_q};
-                dbg_wr_idx <= dbg_wr_idx + 5'd1;
+                if (dbg_clr_q) begin
+                    dbg_wr_idx <= 5'd0;
+                end else if (dbg_en_q && dbg_wr_idx < 5'd16 &&
+                             ((dbg_st_q != dbg_prev_st) || ulpi_dir_q || dbg_nxt_q || dbg_stp_q)) begin
+                    dbg_trace[dbg_wr_idx[3:0]] <= {ulpi_dir_q, dbg_nxt_q, dbg_stp_q, dbg_st_q[4:0],
+                                                   dbg_tx_q, dbg_rx_q, dbg_st_q[5], 2'd0, dbg_idx_q};
+                    dbg_wr_idx <= dbg_wr_idx + 5'd1;
+                end
             end
 
             // Pack received bytes into 32-bit words in u_rx_ram
@@ -1209,8 +1214,9 @@ module ulpi_usb_host #(
                 irq_pend <= 1'b1;
 
             // -----------------------------------------------------------------
-            // 27-bit DDR2 BL=4 Burst DMA Engine FSM
+            // 27-bit DDR2 BL=4 Burst DMA Engine FSM (optional via ENABLE_DMA)
             // -----------------------------------------------------------------
+            if (ENABLE_DMA != 0) begin
             case (dma_state)
                 DMA_IDLE: begin
                     dma_req <= 1'b0;
@@ -1312,10 +1318,15 @@ module ulpi_usb_host #(
 
                 default: dma_state <= DMA_IDLE;
             endcase
+            end else begin
+                dma_state <= DMA_IDLE;
+                dma_req   <= 1'b0;
+                inv_valid <= 1'b0;
+            end
 
             if (tx_rd_retry) begin
                 tx_rd_retry <= 1'b0;
-            end else if (!dma_busy && dph_is_tx_wr && hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req) begin
+            end else if ((TX_READBACK != 0) && !dma_busy && dph_is_tx_wr && hready_in && hsel && htrans[1] && !hwrite && ahb_is_tx_req) begin
                 tx_rd_retry      <= 1'b1;
                 tx_rd_stall_addr <= tx_req_idx;
             end
@@ -1383,10 +1394,10 @@ module ulpi_usb_host #(
                     10'h007: begin
                         reg_scratch <= hwdata;
                     end
-                    10'h008: if (!dma_busy) begin
+                    10'h008: if ((ENABLE_DMA != 0) && !dma_busy) begin
                         reg_dma_addr <= hwdata[MEM_ADDR_W-1:4];
                     end
-                    10'h009: if (!dma_busy && hwdata[5:0] != 6'd0) begin
+                    10'h009: if ((ENABLE_DMA != 0) && !dma_busy && hwdata[5:0] != 6'd0) begin
                         dma_bursts_rem <= (hwdata[7:0] > 8'd32) ? 6'd32 : hwdata[5:0];
                         dma_buf_word   <= hwdata[15:8];
                         dma_dir_tx     <= hwdata[16];
@@ -1400,14 +1411,14 @@ module ulpi_usb_host #(
         end
     end
 
-    wire [31:0] dbg_word_sel = dbg_trace[dph_addr[3:0]];
+    wire [31:0] dbg_word_sel = (ENABLE_DBG_TRACE != 0) ? dbg_trace[dph_addr[3:0]] : 32'd0;
     always @(*) begin
         if ((dph_addr >= 10'h020 && dph_addr < 10'h030) ||
             (dph_addr >= 10'h200 && dph_addr < 10'h280)) begin
             hrdata = rx_ram_rdata_b;
         end else if ((dph_addr >= 10'h010 && dph_addr < 10'h020) ||
                      (dph_addr >= 10'h100 && dph_addr < 10'h180)) begin
-            hrdata = tx_ram_rdata_a;
+            hrdata = (TX_READBACK != 0) ? tx_ram_rdata_a : 32'd0;
         end else if (dph_addr >= 10'h030 && dph_addr < 10'h040) begin
             hrdata = dbg_word_sel;
         end else begin

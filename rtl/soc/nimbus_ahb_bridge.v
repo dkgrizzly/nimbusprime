@@ -248,7 +248,7 @@ module nimbus_ahb_bridge (
                     if (op_req_tog != op_ack_tog) begin
                         if (op_sasi_brd) begin
                             sasi_buf_addr <= op_addr[8:0];
-                            op25_st       <= 2'd1;
+                            op25_st       <= 2'd2;
                         end else begin
                             case (op_code)
                                 OP_ROM_WR: begin
@@ -319,7 +319,7 @@ module nimbus_ahb_bridge (
                                 end
                                 OP_FDC_BRD: begin
                                     fdc_buf_addr <= op_addr[8:0];
-                                    op25_st      <= 2'd1;
+                                    op25_st      <= 2'd2;
                                 end
                                 OP_SASI_RESP: begin
                                     sasi_host_resp_wr     <= 1'b1;

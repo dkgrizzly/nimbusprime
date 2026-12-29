@@ -49,15 +49,38 @@ module nimbus_sasi_if (
         PH_MESSAGE  = 3'd5,
         PH_HOST_WAIT= 3'd6;
 
-    reg [7:0] data_buf [0:511];
-    assign buf_host_rdata = data_buf[buf_host_addr];
-    wire sasi_cpu_buf_wr = io_wr && io_is_data && (phase == PH_DATA_OUT);
-    always @(posedge clk) begin
-        if (buf_host_wr)
-            data_buf[buf_host_addr] <= buf_host_wdata;
-        else if (sasi_cpu_buf_wr)
-            data_buf[buf_pos[8:0]] <= io_wdata;
+    wire       sasi_cpu_buf_wr  = io_wr && io_is_data && (phase == PH_DATA_OUT);
+    wire       sasi_cpu_rd_step = io_rd && io_is_data && (phase == PH_DATA_IN) && (buf_pos < buf_len);
+    wire [8:0] cpu_buf_addr     = (host_resp_wr && host_resp_phase == PH_DATA_IN) ? 9'd0
+                                : (sasi_cpu_rd_step ? (buf_pos[8:0] + 9'd1) : buf_pos[8:0]);
+
+    wire [7:0] ram_cpu_rdata;
+    dp_bram_512x8 u_data_buf (
+        .clk    (clk),
+        .we_a   (buf_host_wr),
+        .addr_a (buf_host_addr),
+        .din_a  (buf_host_wdata),
+        .dout_a (buf_host_rdata),
+        .we_b   (sasi_cpu_buf_wr),
+        .addr_b (cpu_buf_addr),
+        .din_b  (io_wdata),
+        .dout_b (ram_cpu_rdata)
+    );
+
+    reg       cpu_fwd_en;
+    reg [7:0] cpu_fwd_val;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            cpu_fwd_en  <= 1'b0;
+            cpu_fwd_val <= 8'd0;
+        end else if ((host_resp_wr && host_resp_phase == PH_DATA_IN) && buf_host_wr && (buf_host_addr == 9'd0)) begin
+            cpu_fwd_en  <= 1'b1;
+            cpu_fwd_val <= buf_host_wdata;
+        end else begin
+            cpu_fwd_en  <= 1'b0;
+        end
     end
+    wire [7:0] cpu_rd_byte = cpu_fwd_en ? cpu_fwd_val : ram_cpu_rdata;
 
     reg [2:0] phase;
     reg [7:0] ctrl_reg;
@@ -94,7 +117,7 @@ module nimbus_sasi_if (
             io_rdata = stat_read;
         end else begin
             case (phase)
-                PH_DATA_IN: io_rdata = (buf_pos < buf_len) ? data_buf[buf_pos[8:0]] : 8'h00;
+                PH_DATA_IN: io_rdata = (buf_pos < buf_len) ? cpu_rd_byte : 8'h00;
                 PH_STATUS:  io_rdata = status_byte;
                 PH_MESSAGE: io_rdata = 8'h00;
                 default:    io_rdata = 8'hFF;
