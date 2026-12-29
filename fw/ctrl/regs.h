@@ -106,6 +106,8 @@
 #define NMB_CTRL_VID_DYN  (1u << 8)
 #define NMB_CTRL_FPU_EN   (1u << 9)
 #define NMB_CTRL_UTIL_EN  (1u << 10)
+#define NMB_CTRL_AUD_MUTE (1u << 11)
+#define NMB_CTRL_AUD_ATT(a) (((uint32_t)(a) & 0xFu) << 12)
 
 #define NMB_STAT_FDC_REQ  (1u << 0)
 #define NMB_STAT_FDC_WR   (1u << 1)
@@ -182,11 +184,19 @@ typedef struct {
     uint8_t  osd_visible;
     uint8_t  drv_present[2];  /* Drive A / Drive B loaded in DDR3 */
     uint8_t  drv_wp[2];
+    uint8_t  drv_dirty[2];    /* Dirty flag for lazy write-back cache */
+    uint8_t  drv_src[2];      /* 0=RAM/TFTP, 1=SD, 2=USB */
     uint32_t sasi_sectors;    /* Total SASI RAMDisk sectors (131072 = 64 MB) */
     uint8_t  ramdisk_mode;    /* 0 = 2x32 MB LUN0/LUN1 (DOS 3.10C), 1 = 1x64 MB LUN0 */
+    uint8_t  sasi_dirty;      /* Dirty flag for custom SASI image */
+    uint8_t  sasi_src;        /* 0=RAMDisk, 1=SD, 2=USB */
     uint8_t  fpu_en;          /* 1 = Intel 8087 FPU enabled */
     uint8_t  util_en;         /* 1 = IBM Mode Utility Board (PN 20162) enabled */
+    uint8_t  audio_atten;     /* 0 = 100% .. 15 = min (1/16) */
+    uint8_t  audio_mute;      /* 1 = muted (DAC=0 and pa_en=0) */
     uint32_t fpu_ops;         /* Telemetry counter of executed 8087 instructions */
+    uint32_t fdc_ops;         /* Telemetry counter of served FDC sector ops */
+    uint32_t sasi_ops;        /* Telemetry counter of served SASI CDB ops */
     uint8_t  sd_ok;
     uint8_t  usb_ready;
     uint8_t  usb_msc_ok;
@@ -197,6 +207,8 @@ typedef struct {
     uint8_t  ip[4];
     uint8_t  eth_link;
     char     drv_a_name[24];
+    char     drv_b_name[24];
+    char     sasi_name[24];
     char     status_msg[48];
 } pn_state_t;
 
@@ -226,11 +238,14 @@ void     spi_load_factory_mac(uint8_t mac_out[6]);
 int      spi_load_bios_slot(uint8_t slot);
 void     spi_load_nvram_and_cfg(void);
 void     spi_save_nvram_and_cfg(void);
+void     spi_reset_nvram_defaults(void);
 
 void     blk_init(void);
 void     blk_ramdisk_format_all(void);
 void     blk_ramdisk_set_mode(uint8_t mode_1x64);
 int      blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, const char *name);
+void     blk_eject_floppy(uint8_t drv);
+int      blk_create_blank_floppy(uint8_t drv);
 int      blk_mount_sasi_from_ddr2(uint32_t byte_len);
 void     blk_poll(void);
 
@@ -239,6 +254,7 @@ void     fpu8087_poll(void);
 
 int      fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag);
 void     sd_card_init_and_scan(void);
+void     sd_card_rescan(void);
 int      sd_card_read_sector(uint32_t lba, uint8_t *dst512);
 
 void     usb_host_init_and_scan(void);
@@ -246,7 +262,7 @@ void     usb_host_poll(void);
 int      usb_msc_read_sector(uint32_t lba, uint8_t *dst512);
 
 uint8_t  hid_usage_to_xt(uint8_t usage);
-uint8_t  kvm_osd_handle_hid_key(uint8_t usage, uint8_t down);
+uint8_t  kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod);
 void     kvm_osd_init(void);
 void     kvm_osd_redraw(void);
 void     kvm_osd_poll(void);

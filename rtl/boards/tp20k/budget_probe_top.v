@@ -570,6 +570,7 @@ module budget_probe_top (
         .vid_hsync(vid_hsync), .vid_vsync(vid_vsync), .vid_de(vid_de),
         .vid_r(vid_r), .vid_g(vid_g), .vid_b(vid_b), .vid_frame_tick(vid_frame_tick),
         .audio_mclk(clk_25), .audio_rst_n(rst_n),
+        .audio_atten(4'd0), .audio_mute(1'b0),
         .audio_bclk(hp_bck), .audio_daclrc(hp_ws), .audio_dacdat(hp_din), .audio_adclrc(audio_adclrc_u),
         .dbg_pcm_l(dbg_pcm_l), .dbg_pcm_r(dbg_pcm_r),
         .dbg_cs(dbg_cs), .dbg_ip(dbg_ip), .dbg_halt(dbg_halt), .dbg_mcu80(dbg_mcu80), .dbg_reg92(dbg_reg92)

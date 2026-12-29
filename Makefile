@@ -230,6 +230,7 @@ CTRL_SRCS := \
 	fw/ctrl/start.S \
 	fw/ctrl/board_init.c \
 	fw/ctrl/blk_srv.c \
+	fw/ctrl/fat_fs.c \
 	fw/ctrl/fpu8087.c \
 	fw/ctrl/kvm_osd.c \
 	fw/ctrl/main.c \

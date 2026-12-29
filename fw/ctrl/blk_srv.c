@@ -173,11 +173,79 @@ int blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, con
 
     g_pn.drv_present[drv] = 1u;
     g_pn.drv_wp[drv]      = 0u;
-    if (drv == 0u && name) {
+    g_pn.drv_dirty[drv]   = 0u;
+    g_pn.drv_src[drv]     = 0u;
+    char *dst_name = (drv == 0u) ? g_pn.drv_a_name : g_pn.drv_b_name;
+    if (name) {
         uint32_t k = 0u;
-        for (; name[k] && k < 23u; ++k) g_pn.drv_a_name[k] = name[k];
-        g_pn.drv_a_name[k] = '\0';
+        for (; name[k] && k < 23u; ++k) dst_name[k] = name[k];
+        dst_name[k] = '\0';
+    } else {
+        dst_name[0] = '\0';
     }
+    nmb_apply_ctrl();
+    return 0;
+}
+
+void blk_eject_floppy(uint8_t drv)
+{
+    if (drv > 1u)
+        return;
+    g_pn.drv_present[drv] = 0u;
+    g_pn.drv_wp[drv]      = 0u;
+    g_pn.drv_dirty[drv]   = 0u;
+    g_pn.drv_src[drv]     = 0u;
+    if (drv == 0u)
+        g_pn.drv_a_name[0] = '\0';
+    else
+        g_pn.drv_b_name[0] = '\0';
+    nmb_apply_ctrl();
+}
+
+int blk_create_blank_floppy(uint8_t drv)
+{
+    if (drv > 1u)
+        return -1;
+    uint32_t base = (drv == 0u) ? DDR2_FLOPPY_A : DDR2_FLOPPY_B;
+    zero_ddr2_bytes(base, FLOPPY_RAW_SIZE);
+
+    uint8_t sec[512];
+    for (uint32_t i = 0u; i < 512u; ++i)
+        sec[i] = 0u;
+    sec[0] = 0xEBu; sec[1] = 0x3Cu; sec[2] = 0x90u;
+    static const uint8_t oem[8] = {'N','I','M','B','U','S','P','R'};
+    for (uint32_t i = 0u; i < 8u; ++i) sec[3u + i] = oem[i];
+    put_le16(sec + 11u, 512u);   /* Bytes per sector */
+    sec[13] = 2u;                /* 2 sectors/cluster (1 KB) */
+    put_le16(sec + 14u, 1u);     /* Reserved sectors */
+    sec[16] = 2u;                /* 2 FATs */
+    put_le16(sec + 17u, 112u);   /* Root dir entries (7 sectors) */
+    put_le16(sec + 19u, 1440u);  /* Total sectors (720 KB) */
+    sec[21] = 0xF9u;             /* Media descriptor (720 KB 3.5") */
+    put_le16(sec + 22u, 3u);     /* Sectors per FAT */
+    put_le16(sec + 24u, 9u);     /* Sectors per track */
+    put_le16(sec + 26u, 2u);     /* Heads */
+    sec[38] = 0x29u;
+    put_le32(sec + 39u, 0x20260720u);
+    static const uint8_t lbl[11] = {'B','L','A','N','K','7','2','0',' ',' ',' '};
+    for (uint32_t i = 0u; i < 11u; ++i) sec[43u + i] = lbl[i];
+    static const uint8_t fst[8] = {'F','A','T','1','2',' ',' ',' '};
+    for (uint32_t i = 0u; i < 8u; ++i) sec[54u + i] = fst[i];
+    sec[510] = 0x55u;
+    sec[511] = 0xAAu;
+    write_ddr2_sector(base, 0u, sec);
+
+    REG32(base + (1u << 9)) = 0x00FFFFF9u; /* FAT1 header */
+    REG32(base + (4u << 9)) = 0x00FFFFF9u; /* FAT2 header */
+
+    g_pn.drv_present[drv] = 1u;
+    g_pn.drv_wp[drv]      = 0u;
+    g_pn.drv_dirty[drv]   = 0u;
+    g_pn.drv_src[drv]     = 0u;
+    char *dst_name = (drv == 0u) ? g_pn.drv_a_name : g_pn.drv_b_name;
+    static const char nm[] = "BLANK720.IMG";
+    for (uint32_t k = 0u; k < sizeof(nm); ++k)
+        dst_name[k] = nm[k];
     nmb_apply_ctrl();
     return 0;
 }
@@ -208,6 +276,7 @@ static void serve_fdc(uint32_t st)
         return;
     }
 
+    g_pn.fdc_ops++;
     uint32_t lba  = ((uint32_t)trk * 2u + side) * 9u + (uint32_t)(sec - 1u);
     uint32_t base = ((drv == 0u) ? DDR2_FLOPPY_A : DDR2_FLOPPY_B) + (lba << 9);
 
@@ -296,6 +365,7 @@ static int sasi_resolve_lun(uint8_t lun, uint32_t *base_out, uint32_t *secs_out)
 
 static void serve_sasi_cdb(void)
 {
+    g_pn.sasi_ops++;
     uint32_t w0 = NMB_SASI_CDB0;
     uint32_t w1 = NMB_SASI_CDB1;
     uint32_t w2 = NMB_SASI_CDB2;

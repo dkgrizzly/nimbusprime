@@ -154,6 +154,8 @@ module tb_nimbus_m8_g1_core;
         .kbd_reply_data     (),
         .audio_mclk         (mclk),
         .audio_rst_n        (rst_n),
+        .audio_atten        (4'd0),
+        .audio_mute         (1'b0),
         .audio_bclk         (audio_bclk),
         .audio_daclrc       (audio_daclrc),
         .audio_dacdat       (audio_dacdat),

@@ -136,6 +136,8 @@ module nimbus_machine #(
     // Philips I2S Audio Output (WM8750BL)
     input  wire        audio_mclk,
     input  wire        audio_rst_n,
+    input  wire [3:0]  audio_atten,
+    input  wire        audio_mute,
     output wire        audio_bclk,
     output wire        audio_daclrc,
     output wire        audio_dacdat,
@@ -360,6 +362,8 @@ module nimbus_machine #(
         .kbd_reply_data     (kbd_reply_data),
         .audio_mclk         (audio_mclk),
         .audio_rst_n        (audio_rst_n),
+        .audio_atten        (audio_atten),
+        .audio_mute         (audio_mute),
         .audio_bclk         (audio_bclk),
         .audio_daclrc       (audio_daclrc),
         .audio_dacdat       (audio_dacdat),

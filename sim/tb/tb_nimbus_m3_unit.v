@@ -18,12 +18,15 @@ module tb_nimbus_m3_unit;
     wire       kbd_push, kbd_firq, bclk, daclrc, dacdat, adclrc;
     wire [7:0] kbd_dat;
     wire signed [15:0] pcm_l, pcm_r;
+    reg  [3:0] aud_atten = 4'd0;
+    reg        aud_mute  = 1'b0;
 
     nimbus_ay8910 u_psg (
         .clk_cpu(clk), .rst_n(rst_n), .tick_2mhz(1'b1),
         .io_rd(psg_rd), .io_wr(psg_wr), .io_is_data(psg_data), .io_wdata(psg_wd), .io_rdata(psg_rdv),
         .kbd_reply_push(kbd_push), .kbd_reply_fire_irq(kbd_firq), .kbd_reply_data(kbd_dat),
         .audio_mclk(mclk), .audio_rst_n(rst_n),
+        .audio_atten(aud_atten), .audio_mute(aud_mute),
         .audio_bclk(bclk), .audio_daclrc(daclrc), .audio_dacdat(dacdat), .audio_adclrc(adclrc),
         .dbg_pcm_l(pcm_l), .dbg_pcm_r(pcm_r)
     );
@@ -38,6 +41,7 @@ module tb_nimbus_m3_unit;
         .io_rd(psg_rd), .io_wr(psg_wr), .io_is_data(psg_data), .io_wdata(psg_wd), .io_rdata(pt_rd_u),
         .kbd_reply_push(pt_kbd_u), .kbd_reply_fire_irq(pt_kf_u), .kbd_reply_data(pt_kd_u),
         .audio_mclk(clk), .audio_rst_n(rst_n),
+        .audio_atten(aud_atten), .audio_mute(aud_mute),
         .audio_bclk(pt_bclk), .audio_daclrc(pt_ws), .audio_dacdat(pt_din), .audio_adclrc(pt_adclrc_u),
         .dbg_pcm_l(pt_pcm_l), .dbg_pcm_r(pt_pcm_r)
     );
@@ -229,7 +233,23 @@ module tb_nimbus_m3_unit;
             $finish(1);
         end
 
-        $display("PASS: PanoNimbus M3 unit test (AY-3-8910 I2S + PT8211 + Mouse/JS + 6522 VIA + WD2793 FDC + SASI)");
+        // --- 7. Audio attenuation & mute check ---
+        aud_atten <= 4'd8;
+        repeat (32) @(posedge clk);
+        if (pt_pcm_l !== (pt_exp_l >>> 1)) begin
+            $display("FAIL: Audio atten=8 got=%d exp=%d", pt_pcm_l, (pt_exp_l >>> 1));
+            $finish(1);
+        end
+        aud_mute <= 1'b1;
+        repeat (32) @(posedge clk);
+        if (pt_pcm_l !== 16'sd0 || pt_pcm_r !== 16'sd0) begin
+            $display("FAIL: Audio mute gotL=%d gotR=%d", pt_pcm_l, pt_pcm_r);
+            $finish(1);
+        end
+        aud_mute  <= 1'b0;
+        aud_atten <= 4'd0;
+
+        $display("PASS: PanoNimbus M3 unit test (AY-3-8910 I2S + PT8211 + Vol/Mute + Mouse/JS + 6522 VIA + WD2793 FDC + SASI)");
         $finish(0);
     end
 endmodule

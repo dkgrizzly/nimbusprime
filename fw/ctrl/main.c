@@ -14,11 +14,25 @@ int main(void)
     g_pn.osd_visible = 0u;
     g_pn.drv_present[0] = 0u;
     g_pn.drv_present[1] = 0u;
+    g_pn.drv_dirty[0]   = 0u;
+    g_pn.drv_dirty[1]   = 0u;
+    g_pn.drv_src[0]     = 0u;
+    g_pn.drv_src[1]     = 0u;
     g_pn.sasi_sectors   = 0u;
     g_pn.ramdisk_mode   = 0u; /* Default 2x32 MB FAT16 LUNs for MS-DOS 3.10C */
+    g_pn.sasi_dirty     = 0u;
+    g_pn.sasi_src       = 0u;
     g_pn.fpu_en         = 1u; /* Intel 8087 FPU enabled by default */
     g_pn.util_en        = 1u; /* IBM Mode Utility Board (PN 20162) enabled */
+    g_pn.audio_atten    = 0u; /* 0 = 100% volume */
+    g_pn.audio_mute     = 0u;
     g_pn.fpu_ops        = 0u;
+    g_pn.fdc_ops        = 0u;
+    g_pn.sasi_ops       = 0u;
+    g_pn.drv_a_name[0]  = '\0';
+    g_pn.drv_b_name[0]  = '\0';
+    g_pn.sasi_name[0]   = '\0';
+    g_pn.status_msg[0]  = '\0';
     g_pn.sd_ok          = 0u;
     g_pn.usb_ready      = 0u;
     g_pn.usb_msc_ok     = 0u;

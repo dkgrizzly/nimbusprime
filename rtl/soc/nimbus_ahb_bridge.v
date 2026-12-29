@@ -39,6 +39,8 @@ module nimbus_ahb_bridge #(
     output reg         ram_1536k_en,
     output reg         fpu_en,
     output reg         util_en,
+    output reg  [3:0]  audio_atten,
+    output reg         audio_mute,
     output reg         osd_en,
     output reg  [1:0]  fdc_drv_present,
     output reg  [1:0]  fdc_drv_wp,
@@ -432,6 +434,8 @@ module nimbus_ahb_bridge #(
             ram_1536k_en    <= 1'b0; // Default 1024 KB (960 KB main + 64 KB VRAM)
             fpu_en          <= 1'b1; // Default Intel 8087 FPU enabled
             util_en         <= 1'b1; // Default IBM Mode Utility Board (PN 20162) enabled
+            audio_atten     <= 4'd0; // Default 0 = 100% volume
+            audio_mute      <= 1'b0; // Default unmuted
             osd_en          <= 1'b0;
             fdc_drv_present <= 2'b00;
             fdc_drv_wp      <= 2'b00;
@@ -570,6 +574,8 @@ module nimbus_ahb_bridge #(
                                         vid_sel_dyn     <= hwdata[8];
                                         fpu_en          <= hwdata[9];
                                         util_en         <= hwdata[10];
+                                        audio_mute      <= hwdata[11];
+                                        audio_atten     <= hwdata[15:12];
                                         ahb_st          <= AHB_IDLE;
                                     end
                                     4'h3: begin // FDC_ACK
@@ -625,7 +631,7 @@ module nimbus_ahb_bridge #(
                             end else begin
                                 case (d_addr[5:2])
                                     4'h0: begin
-                                        hrdata <= {21'd0, util_en, fpu_en, vid_sel_dyn, fdc_drv_wp, fdc_drv_present,
+                                        hrdata <= {16'd0, audio_atten, audio_mute, util_en, fpu_en, vid_sel_dyn, fdc_drv_wp, fdc_drv_present,
                                                    osd_en, ram_1536k_en, pace_8mhz_en, cpu_hold_rst};
                                         ahb_st <= AHB_IDLE;
                                     end

@@ -27,6 +27,8 @@ module nimbus_ay8910 #(
     // Philips I2S Master Output (audio_mclk domain -> WM8750BL slave)
     input  wire        audio_mclk,
     input  wire        audio_rst_n,
+    input  wire [3:0]  audio_atten,
+    input  wire        audio_mute,
     output reg         audio_bclk,
     output reg         audio_daclrc,
     output reg         audio_dacdat,
@@ -112,6 +114,9 @@ module nimbus_ay8910 #(
                           {2'b00, ch_b_hi ? dac_lut(vol_b) : 14'd0} +
                           {2'b00, ch_c_hi ? dac_lut(vol_c) : 14'd0};
     wire signed [15:0] pcm_signed = $signed({1'b0, mix_sum[15:1]}) - 16'sd8192;
+    wire [4:0]         audio_gain = audio_mute ? 5'd0 : (5'd16 - {1'b0, audio_atten});
+    wire signed [21:0] pcm_scaled_full = pcm_signed * $signed({1'b0, audio_gain});
+    wire signed [15:0] pcm_scaled = pcm_scaled_full[19:4];
 
     always @(*) begin
         if (psg_addr == 4'd14)
@@ -208,8 +213,8 @@ module nimbus_ay8910 #(
                     end
                 end
 
-                dbg_pcm_l <= (vol_a != 4'd0 || vol_b != 4'd0 || vol_c != 4'd0) ? pcm_signed : 16'sd0;
-                dbg_pcm_r <= (vol_a != 4'd0 || vol_b != 4'd0 || vol_c != 4'd0) ? pcm_signed : 16'sd0;
+                dbg_pcm_l <= (!audio_mute && (vol_a != 4'd0 || vol_b != 4'd0 || vol_c != 4'd0)) ? pcm_scaled : 16'sd0;
+                dbg_pcm_r <= (!audio_mute && (vol_a != 4'd0 || vol_b != 4'd0 || vol_c != 4'd0)) ? pcm_scaled : 16'sd0;
             end
 
             // CPU I/O write

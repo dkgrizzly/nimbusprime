@@ -899,10 +899,12 @@ void usb_host_poll(void)
                 0x1Du, 0x2Au, 0x38u, 0x00u, 0x1Du, 0x36u, 0x38u, 0x00u
             };
             uint8_t mod_chg = rep[0] ^ g_prev_mod;
-            for (int b = 0; b < 8; ++b) {
-                if ((mod_chg & (1u << b)) != 0u && mod_xt[b] != 0u) {
-                    uint8_t down = (rep[0] & (1u << b)) ? 1u : 0u;
-                    NMB_KBD_PUSH = down ? mod_xt[b] : (uint32_t)(mod_xt[b] | 0x80u);
+            if (!g_pn.osd_visible) {
+                for (int b = 0; b < 8; ++b) {
+                    if ((mod_chg & (1u << b)) != 0u && mod_xt[b] != 0u) {
+                        uint8_t down = (rep[0] & (1u << b)) ? 1u : 0u;
+                        NMB_KBD_PUSH = down ? mod_xt[b] : (uint32_t)(mod_xt[b] | 0x80u);
+                    }
                 }
             }
             g_prev_mod = rep[0];
@@ -914,7 +916,7 @@ void usb_host_poll(void)
                         if (g_prev_keys[j] == rep[i])
                             seen = 1;
                     }
-                    if (!seen && !kvm_osd_handle_hid_key(rep[i], 1u)) {
+                    if (!seen && !kvm_osd_handle_hid_key(rep[i], 1u, rep[0])) {
                         uint8_t xt = hid_usage_to_xt(rep[i]);
                         if (xt)
                             NMB_KBD_PUSH = xt;
@@ -928,7 +930,7 @@ void usb_host_poll(void)
                         if (rep[i] == g_prev_keys[j])
                             still = 1;
                     }
-                    if (!still && !kvm_osd_handle_hid_key(g_prev_keys[j], 0u)) {
+                    if (!still && !kvm_osd_handle_hid_key(g_prev_keys[j], 0u, rep[0])) {
                         uint8_t xt = hid_usage_to_xt(g_prev_keys[j]);
                         if (xt)
                             NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);

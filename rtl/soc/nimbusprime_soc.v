@@ -595,6 +595,8 @@ module nimbusprime_soc #(
     // RM Nimbus PC-186 Machine + AHB-Lite Bridge (0x1000_6000..0x1001_FFFF)
     // -------------------------------------------------------------------------
     wire        vid_sel_dyn_u, cpu_hold_rst, pace_8mhz_en, ram_1536k_en, fpu_en, util_en, osd_en;
+    wire [3:0]  audio_atten;
+    wire        audio_mute;
     wire [1:0]  fdc_drv_present, fdc_drv_wp;
     wire        fpu_host_req, fpu_host_has_mem, fpu_host_done;
     wire [7:0]  fpu_host_op, fpu_host_modrm, fpu_host_mcu80;
@@ -656,6 +658,8 @@ module nimbusprime_soc #(
         .ram_1536k_en         (ram_1536k_en),
         .fpu_en               (fpu_en),
         .util_en              (util_en),
+        .audio_atten          (audio_atten),
+        .audio_mute           (audio_mute),
         .osd_en               (osd_en),
         .fdc_drv_present      (fdc_drv_present),
         .fdc_drv_wp           (fdc_drv_wp),
@@ -852,6 +856,8 @@ module nimbusprime_soc #(
         .vid_frame_tick       (vid_frame_tick),
         .audio_mclk           (clk_25),
         .audio_rst_n          (rst_n),
+        .audio_atten          (audio_atten),
+        .audio_mute           (audio_mute),
         .audio_bclk           (hp_bck),
         .audio_daclrc         (hp_ws),
         .audio_dacdat         (hp_din),
@@ -865,6 +871,6 @@ module nimbusprime_soc #(
         .dbg_reg92            (dbg_reg92)
     );
 
-    assign pa_en = 1'b1;
+    assign pa_en = !audio_mute;
 
 endmodule

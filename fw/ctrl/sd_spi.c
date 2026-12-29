@@ -332,3 +332,8 @@ void sd_card_init_and_scan(void)
     uart_puts(g_sd_sdhc ? "[SD] SDHC card ready @ 12.5 MHz\n" : "[SD] SDSC card ready @ 12.5 MHz\n");
     (void)fat_automount(sd_card_read_sector, "SD");
 }
+
+void sd_card_rescan(void)
+{
+    sd_card_init_and_scan();
+}
