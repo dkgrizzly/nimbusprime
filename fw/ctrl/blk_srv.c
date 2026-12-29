@@ -29,6 +29,7 @@ static uint32_t  sasi_cur_lba;
 static uint32_t  sasi_lun_secs;
 static uint32_t  sasi_rem_blks;
 static uint8_t   sasi_is_write;
+static uint8_t   sasi_discard_write;
 static uint8_t   sasi_sense_key;
 static uint32_t  sasi_custom_lun0_secs;
 
@@ -339,6 +340,7 @@ void blk_init(void)
     sasi_lun_secs         = RAMDISK_LUN32_SEC;
     sasi_rem_blks         = 0u;
     sasi_is_write         = 0u;
+    sasi_discard_write    = 0u;
     sasi_sense_key        = 0u;
     sasi_custom_lun0_secs = 0u;
     blk_ramdisk_format_all();
@@ -578,6 +580,7 @@ static int sasi_resolve_lun(uint8_t lun, uint32_t *base_out, uint32_t *secs_out)
 static void serve_sasi_cdb(void)
 {
     g_pn.sasi_ops++;
+    sasi_discard_write = 0u;
     uint32_t w0 = NMB_SASI_CDB0;
     uint32_t w1 = NMB_SASI_CDB1;
     uint32_t w2 = NMB_SASI_CDB2;
@@ -616,10 +619,29 @@ static void serve_sasi_cdb(void)
         sasi_sense_key = 0u;
         sasi_send_resp(4u, 0u, 0x00u, 0u);
     } else if (op == 0x04u) {
-        /* FORMAT UNIT: re-initialize this LUN's FAT16 metadata */
-        blk_ramdisk_init_fat16(lun);
+        /* FORMAT UNIT: re-initialize RAMDisk FAT16 metadata when no custom .img is mounted */
+        if (sasi_custom_lun0_secs == 0u)
+            blk_ramdisk_init_fat16(lun);
         sasi_sense_key = 0u;
         sasi_send_resp(4u, 0u, 0x00u, 0u);
+    } else if (op == 0x0Cu) {
+        /* Xebec Initialize Drive Characteristics: accept & discard 8-byte DATA_OUT parameter block */
+        sasi_is_write      = 1u;
+        sasi_discard_write = 1u;
+        sasi_rem_blks      = 0u;
+        sasi_sense_key     = 0u;
+        sasi_send_resp(3u, 8u, 0x00u, 0u);
+    } else if (op == 0x15u) {
+        /* MODE SELECT(6): accept & discard parameter list if length > 0 */
+        sasi_sense_key = 0u;
+        if (cdb[4] > 0u) {
+            sasi_is_write      = 1u;
+            sasi_discard_write = 1u;
+            sasi_rem_blks      = 0u;
+            sasi_send_resp(3u, (uint16_t)cdb[4], 0x00u, 0u);
+        } else {
+            sasi_send_resp(4u, 0u, 0x00u, 0u);
+        }
     } else if (op == 0x08u || op == 0x28u) {
         /* READ(6) / READ(10) */
         uint32_t lba = (op == 0x08u)
@@ -707,6 +729,11 @@ static void serve_sasi_cdb(void)
 
 static void serve_sasi_data(void)
 {
+    if (sasi_discard_write) {
+        sasi_discard_write = 0u;
+        sasi_send_resp(4u, 0u, 0x00u, 0u);
+        return;
+    }
     if (sasi_is_write) {
         sasi_store_buf_to_sector(sasi_cur_base, sasi_cur_lba);
         if (sasi_custom_lun0_secs != 0u)

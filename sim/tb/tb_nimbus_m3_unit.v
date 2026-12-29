@@ -205,6 +205,24 @@ module tb_nimbus_m3_unit;
         if (sasi_rdv !== 8'h52) begin $display("FAIL: SASI data mismatch"); $finish(1); end
         sasi_rd <= 1'b1; @(posedge clk); sasi_rd <= 1'b0; @(posedge clk); #1;
         if (!sasi_irq) begin $display("FAIL: SASI status IRQ not asserted"); $finish(1); end
+        // Complete STATUS -> MESSAGE -> BUS_FREE with second IRQ in PH_MESSAGE (RM Nimbus BIOS protocol)
+        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h00; @(posedge clk); sasi_wr <= 1'b0;
+        sasi_rd <= 1'b1; sasi_dat <= 1'b1; @(posedge clk); sasi_rd <= 1'b0; @(posedge clk); #1;
+        if (sasi_irq) begin $display("FAIL: SASI IRQ should be masked during status ack"); $finish(1); end
+        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h04; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk); #1;
+        if (!sasi_irq) begin $display("FAIL: SASI message IRQ not asserted"); $finish(1); end
+        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h00; @(posedge clk); sasi_wr <= 1'b0;
+        sasi_rd <= 1'b1; sasi_dat <= 1'b1; @(posedge clk); sasi_rd <= 1'b0; @(posedge clk); #1;
+        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h04; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk); #1;
+        if (sasi_irq) begin $display("FAIL: SASI IRQ should be deasserted in BUS_FREE"); $finish(1); end
+        // Verify Target ID filtering on SEL (ID 1 ignored, ID 0 selected)
+        sasi_wr <= 1'b1; sasi_dat <= 1'b1; sasi_wd <= 8'h02; @(posedge clk);
+        sasi_dat <= 1'b0; sasi_wd <= 8'h02; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk); #1;
+        if (sasi_rdv[4] !== 1'b0) begin $display("FAIL: SASI responded to Target ID 1"); $finish(1); end
+        sasi_wr <= 1'b1; sasi_dat <= 1'b1; sasi_wd <= 8'h01; @(posedge clk);
+        sasi_dat <= 1'b0; sasi_wd <= 8'h02; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk); #1;
+        if (sasi_rdv[4] !== 1'b1) begin $display("FAIL: SASI did not respond to Target ID 0"); $finish(1); end
+        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h01; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk);
 
         // --- 6. PT8211 16-bit DAC framing (WS=1 Left, WS=0 Right, rising BCK capture) ---
         psg_wr <= 1'b1;

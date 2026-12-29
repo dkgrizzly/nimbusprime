@@ -84,6 +84,7 @@ module nimbus_sasi_if (
 
     reg [2:0] phase;
     reg [7:0] ctrl_reg;
+    reg [7:0] sel_id;
     reg [7:0] status_byte;
     reg [7:0] cdb [0:9];
     reg [3:0] cdb_len;
@@ -94,7 +95,7 @@ module nimbus_sasi_if (
     reg       wait_is_out;
 
     assign host_cdb_flat = {cdb[9], cdb[8], cdb[7], cdb[6], cdb[5], cdb[4], cdb[3], cdb[2], cdb[1], cdb[0]};
-    assign sasi_irq      = ctrl_reg[2] && (phase == PH_STATUS);
+    assign sasi_irq      = ctrl_reg[2] && (phase == PH_STATUS || phase == PH_MESSAGE);
     assign sasi_drq      = sasi_dma_en && ((phase == PH_DATA_IN || phase == PH_DATA_OUT) && (buf_pos < buf_len));
 
     reg [7:0] phase_bits;
@@ -130,6 +131,7 @@ module nimbus_sasi_if (
         if (!rst_n) begin
             phase         <= PH_BUS_FREE;
             ctrl_reg      <= 8'h00;
+            sel_id        <= 8'h01;
             status_byte   <= 8'h00;
             for (ci = 0; ci < 10; ci = ci + 1) cdb[ci] <= 8'h00;
             cdb_len       <= 4'd6;
@@ -180,18 +182,21 @@ module nimbus_sasi_if (
                     ctrl_reg <= io_wdata;
                     if (io_wdata[0]) begin // RST
                         phase         <= PH_BUS_FREE;
+                        sel_id        <= 8'h01;
                         cdb_idx       <= 4'd0;
                         buf_len       <= 10'd0;
                         buf_pos       <= 10'd0;
                         host_cdb_req  <= 1'b0;
                         host_data_req <= 1'b0;
-                    end else if (io_wdata[1] && phase == PH_BUS_FREE) begin // SEL
+                    end else if (io_wdata[1] && phase == PH_BUS_FREE && sel_id[0]) begin // SEL target ID 0
                         phase   <= PH_COMMAND;
                         cdb_idx <= 4'd0;
                         cdb_len <= 4'd6;
                     end
                 end else begin
-                    if (phase == PH_COMMAND) begin
+                    if (phase == PH_BUS_FREE) begin
+                        sel_id <= io_wdata;
+                    end else if (phase == PH_COMMAND) begin
                         cdb[cdb_idx] <= io_wdata;
                         if (cdb_idx == 4'd0 && io_wdata[7:5] == 3'b001)
                             cdb_len <= 4'd10;
