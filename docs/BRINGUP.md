@@ -47,12 +47,15 @@ make bit-smoke-tp20k
 openFPGALoader -b tangprimer20k build/gowin_smoke/smoke_tp20k/impl/pnr/smoke_tp20k.fs
 ```
 
-### Option B: Full Persistent W25Q32 Flash Programming (Recommended)
+### Option B: Persistent SPI Partitions (`boot.c` UART Rescue Loader + SRAM Bitstream) or `make flash-tp20k`
+
+Note on Tang Primer 20K Dock BL702 USB-JTAG bridges: the onboard BL702 enters external-SPI-flash mode at `6 MHz`, which can suffer single-bit glitches when programming or verifying flash directly over JTAG. Always load SRAM bitstreams at `1.5 MHz`:
+
 ```sh
-make flash-tp20k
+openFPGALoader -b tangprimer20k --freq 1500000 -m build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs
 ```
 
-`make flash-tp20k` writes all `W25Q32` partitions in sequence and resets the FPGA:
+Stage-1 bootloader (`fw/boot/boot.c`, `1,848 / 2,048 B`) probes SPI flash via the SoC's `3.0 MHz` hardware SPI master (`clk_div=2` in `fw/ctrl/spi_flash.c`) and exposes a checksummed `BOOT`/`FLSH` UART rescue protocol (`115200 8N1`) whenever `0x1C0000` does not hold a valid `PNFW` image, enabling reliable SPI partition programming and verification (`FOK`). If your JTAG probe writes SPI flash cleanly, `make flash-tp20k` programs all partitions in sequence:
 
 | Offset | Size | File | Contents |
 | :--- | :--- | :--- | :--- |
@@ -72,8 +75,9 @@ make flash-sram-tp20k
 Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-UART port (`M11` TX, `T13` RX) before resetting (`S0` button or `openFPGALoader -b tangprimer20k -r`):
 
 1. Stage-1 Bootloader (`fw/boot/boot.c` from `2 KB` `boot_sram`):
+   Sweeps `PSDA` (`0..15`) via `0x1000_0028[4:0]` (`ddr_sw_rst` + `psda_in[3:0]`), logs the 16-step write-eye bitmask, selects the eye center (`P=7`, `157.5°` inside `[5..10]` on verified Dock silicon), probes SPI flash JEDEC ID (`000B4017` on `XT25F64B`), and loads Stage-2 (`PNFW`) from `0x1C0000`:
    ```text
-   [TP20K-BOOT] DDR3 OK OK -> 0x80190000
+   [TP20K-BOOT] C=64643434 E=0 EYE=0000011111100000 P=00000007 DDR3 OK J=000B4017 OK -> 0x80190000
    ```
 2. Stage-2 Control Plane (`fw/ctrl/`, DDR3-XIP at `0x8019_0000`):
    ```text
@@ -82,9 +86,11 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
    [SPI] Loaded PNCF NVRAM & config   (or: Using default ER59256 NVRAM)
    [SPI] Loaded BIOS slot 0 (v1.32f)
    [SD] ...                            (scans Core TF slot if card inserted)
-   [NET] ...                           (RTL8201F MDIO init + DHCP/APIPA + TFTP/HTTP)
+   [NET] PHY addr=00000001 ID=0x0000001C, waiting for link
    [USB] ...                           (USB3317 ULPI port scan)
    [BOOT] RM Nimbus PC-186 released from reset!
+   [NET] Link UP, settling...
+   [NET] DHCP IP <board-ip> (TFTP:69 HTTP:80 SIOB:6186)
    ```
 
 ## 5. Dock Hardware Interfaces, LEDs, and Buttons
@@ -116,10 +122,11 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
    - Supports **direct** connection of Full-Speed / Low-Speed HID devices — including composite **Logitech Unifying Receiver (`046d:c52b`)** (Interface 0 Boot Keyboard + Interface 1 Boot Mouse polled concurrently) — as well as a **USB 2.0 High-Speed Hub** (with `SPLIT` transactions for downstream LS/FS Unifying/HID devices and direct HS Mass Storage `*.IMG` scanning).
 4. **Ethernet (`RTL8201F` 10/100 RMII):**
    - Uses W25Q32 Unique-ID derived unicast MAC `02:4E:50:xx:xx:xx`.
-   - Obtains an IPv4 address via DHCP (with APIPA fallback), serves the HTTP control/console UI, and accepts TFTP uploads and Z80-SIO Ch B UDP bridging via `tools/nimbusprime_net.py`:
+   - Obtains an IPv4 address via DHCP (with APIPA fallback), serves the HTTP control/console UI (`GET /`, `GET /status`), replies to ICMP echo (`56..1400 B`), and accepts TFTP uploads (`tools/nimbusprime_net.py` with RFC 1350 retransmit) and Z80-SIO Ch B UDP bridging:
      ```sh
-     python3 tools/nimbusprime_net.py --host 192.0.2.186 put drvA.img build/nimbus_welcome_raw.img
+     python3 tools/nimbusprime_net.py --host <board-ip> put drvA.img build/nimbus_welcome_raw.img
      ```
+     (Use static `192.0.2.186` in Verilator simulation.)
 5. **Audio (`PT8211` DAC + `LPA4809` PA):** Outputs 16-bit stereo Nimbus AY-8910 / MSM5205 / sound audio on the Dock 3.5 mm jack (`pa_en` driven high).
 6. **PMODs & RM2 Reservation:** All 4 Dock PMOD headers remain unencumbered, with half of one PMOD (4 I/O pins + `3V3`/`GND`) reserved for an adapted RM2 wireless module.
 

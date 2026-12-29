@@ -12,7 +12,13 @@ All milestones follow a **sim-first + Gowin EDA (`gw_sh`)** methodology on the *
 | **M3** | `RTL8201F` RMII Ethernet MAC (`eth_mac.v` RMII mode), `PT8211` DAC audio adapter, Core MicroSD SPI controller + FAT driver | **Complete** |
 | **M4** | `USB3317` ULPI USB-OTG Host direct FS/LS + HS Hub modes (Logitech Unifying `046d:c52b` composite Boot Kbd + Mouse, plus USB 2.0 Hub + MSC) | **Complete** |
 | **M5** | Full `nimbusprime_soc.v` + `nimbusprime_tp20k_top.v` integration, Verilator full-SoC regression (`test-m5-soc`), and timing-closed GW2A-18C bitstream (`make bit-tp20k`) | **Complete** |
-| **M6** | SPI flash packager (`mk_flash_tp20k.py`), verification test (`test-m6-pack`), bring-up docs, and Tang Primer 20K Dock hardware bring-up | Prep Complete (Awaiting JTAG Hardware Bring-Up) |
+| **M6** | SPI flash packager (`mk_flash_tp20k.py`), `PSDA` DDR3 write-eye calibration, UART rescue SPI flasher, live Tang Primer 20K Dock bring-up | **Complete** |
+
+## Live Hardware Bring-Up Summary (M6, Tang Primer 20K Dock)
+
+- **QuickDDR3 Silicon Fixes (`GW2A-18C`):** `PLL_L[0]` placement (`constraints/tang_primer_20k_dock.cst`), `CLKOUTD_SRC="CLKOUTP"` + preserved `hclk_stop_ce` dual-`DHCEN` gating (`rtl/third_party/quickddr3/ddr3_pll_gw2a.v`) eliminating 1-FCLK write-word shifts, and dynamic 16-step `PSDA` calibration (`0x1000_0028[4:0]` = `ddr_sw_rst` + `psda_in[3:0]`) empirically finding passing steps `[5..10]` (`EYE=0000011111100000`, `135°`) and centering at `P=7` (`157.5°`).
+- **Stage-1 Bootloader & Hardware SPI (`fw/boot/boot.c`, `1,848 / 2,048 B`):** Prints DDR3 telemetry (`C=`, `E=`, `EYE=`, `P=`), probes `XT25F64B` JEDEC ID (`000B4017`) at `3.0 MHz` (`clk_div=2` in `fw/ctrl/spi_flash.c`), and provides checksummed `BOOT`/`FLSH` UART rescue loading (`pnfw.bin` `@ 0x1C0000`, `pnrm.bin` `@ 0x300000`, `pncf.bin` `@ 0x380000`, all `FOK` first try).
+- **Live Autonomous Bring-Up Verified:** Cold Stage-1 -> Stage-2 boot (`PNCF` NVRAM + `PNRM` BIOS `v1.32f`), `[BOOT] RM Nimbus PC-186 released from reset!`, `RTL8201F` RMII link up (`PHY addr=0x01, ID=0x001C`), DHCP IPv4 lease, ICMP echo (`56..1400 B`, `0%` loss), HTTP `GET /status` (`1280x1024`, `64 MB` `2x32M` RAMDisk, `fpu_8087`, `ibm_util`) + Web UI, and live Welcome Disk (`737,280 B`) TFTP upload & mount via `tools/nimbusprime_net.py` (RFC 1350 retransmit).
 
 ## Final GW2A-18C Place-and-Route & Timing Closure (M5 `bit-tp20k`, `ENABLE_FPU=0`)
 

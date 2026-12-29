@@ -10,7 +10,7 @@
 | **Logic & Memory** | `20,736` LUT4, `15,552` FFs, `46 × 18 Kb` BSRAM, `24 × 18×18` DSP, `4 × rPLL` |
 | **Oscillator** | `27.000 MHz` (`H11`, `LVCMOS33`) |
 | **DRAM** | `128 MB` DDR3 (`16-bit`, `IMD128M16R39CG8GNF-125`, `SSTL15` Bank `VCCIO=1.5V`) |
-| **SPI Flash** | `4 MB` (`W25Q32`, MSPI pins `M9`/`L10`/`R10`/`P10` reused via `use_mspi_as_gpio`) |
+| **SPI Flash** | `4 MB` / `8 MB` (`W25Q32` / `XT25F64B`, JEDEC `0x0B4017`, MSPI pins `M9`/`L10`/`R10`/`P10` via `use_mspi_as_gpio`) |
 | **MicroSD (Core)** | SDIO/SPI slot (`N10` CLK, `R14` CMD/MOSI, `M8` DAT0/MISO, `N11` DAT3/CS_n, `D15` CD_n) |
 | **Debug UART / JTAG** | Onboard BL702 USB-JTAG + UART (`M11` TX, `T13` RX, 115200 8N1) |
 | **Video (Dock)** | HDMI TMDS (`G16/H15` CLK, `H14/H16`, `J15/K16`, `K14/K15` data via `OSER10` + `TLVDS_OBUF`) |
@@ -36,7 +36,7 @@ From the `27.000 MHz` crystal (`H11`):
 - **`u_pll_vid` (`rPLL` + `CLKDIV` `DIV_MODE="5"`):**
   - `VIDEO_MODE=0` (`1280×1024@60`, default): `IDIV_SEL=0, FBDIV_SEL=19, ODIV_SEL=2` -> `540.000 MHz` TMDS `FCLK`, `108.000 MHz` `pix_clk`.
   - `VIDEO_MODE=1` (`1280×720@60` fallback): `IDIV_SEL=3, FBDIV_SEL=54, ODIV_SEL=2` -> `371.250 MHz` TMDS `FCLK`, `74.250 MHz` `pix_clk`.
-- **`u_qddr3` (`ddr3_pll_gw2a.v`, `FREQ_MODE=1`, `ASYNC_CLK=0`):** `27 / 1 * 11 = 297.000 MHz` DDR3 CK / `74.250 MHz` `clk_x1`, bridged safely to the `18.000 MHz` SoC clock via `ddr3_toggle_cdc.v` (`0` `RAM16`).
+- **`u_qddr3` (`ddr3_pll_gw2a.v`, `FREQ_MODE=1`, `ASYNC_CLK=0`):** Placed at `PLL_L[0]` (`constraints/tang_primer_20k_dock.cst`), `27 / 1 * 11 = 297.000 MHz` DDR3 CK / `74.250 MHz` `clk_x1`, bridged safely to the `18.000 MHz` SoC clock via `ddr3_toggle_cdc.v` (`0` `RAM16`). Uses `CLKOUTD_SRC="CLKOUTP"` + preserved 2-inverter `hclk_stop_ce` dual-`DHCEN` gating to eliminate 1-FCLK write-word shifts, plus dynamic 16-step `PSDA` write-eye calibration (`0x1000_0028[4:0]` = `ddr_sw_rst` + `psda_in[3:0]`; live Dock silicon measures passing steps `[5..10]` = `135°` eye and centers at `P=7`, `157.5°`).
 - **`eth_ref_clk` (`A9`, `50.000 MHz`):** RMII reference clock domain for `RTL8201F`.
 - **`ulpi_clk` (`T15`, `60.000 MHz`):** ULPI synchronous clock input from `USB3317`.
 

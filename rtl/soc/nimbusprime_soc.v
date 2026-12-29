@@ -24,6 +24,7 @@ module nimbusprime_soc #(
     input  wire        pll_locked,
     input  wire        ddr_init_done,
     input  wire        ddr_calib_err,
+    input  wire [31:0] ddr_calib_info,
 
     // User button, LEDs & UART
     input  wire        btn_user_n,
@@ -82,6 +83,8 @@ module nimbusprime_soc #(
     input  wire        ddr_rd_valid,
     output wire        ddr_rd_ready,
     input  wire [127:0] ddr_rd_data,
+    output wire [3:0]  ddr_psda,
+    output wire        ddr_sw_rst,
 
     // Debug Telemetry
     output wire [15:0] dbg_cs,
@@ -403,9 +406,11 @@ module nimbusprime_soc #(
         .uart_rxd     (uart_rx)
     );
 
-    wire [2:0]  dram_tap_u;
+    wire [4:0]  dram_tap_u;
     wire        flush_i_u, flush_d_u, soft_rst_u;
     wire [15:0] tim_irq_out_u;
+    assign ddr_psda   = dram_tap_u[3:0];
+    assign ddr_sw_rst = dram_tap_u[4];
 
     timer_irq #(
         .SYS_ID_VAL (32'h4E50_2001),
@@ -424,6 +429,8 @@ module nimbusprime_soc #(
         .hresp         (),
         .dcm_locked    (pll_locked),
         .mem_init_done (ddr_init_done),
+        .mem_calib_err (ddr_calib_err),
+        .mem_calib_info(ddr_calib_info),
         .flush_i       (flush_i_u),
         .flush_d       (flush_d_u),
         .soft_reset_req(soft_rst_u),

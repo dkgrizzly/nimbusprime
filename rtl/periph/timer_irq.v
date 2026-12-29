@@ -40,10 +40,12 @@ module timer_irq #(
     // System status & controls
     input  wire        dcm_locked,
     input  wire        mem_init_done,
+    input  wire        mem_calib_err,
+    input  wire [31:0] mem_calib_info,
     output reg         flush_i,
     output reg         flush_d,
     output reg         soft_reset_req,
-    output reg  [2:0]  lpddr_rd_tap,
+    output reg  [4:0]  lpddr_rd_tap,
 
     // Interrupt interface
     input  wire [15:0] irq_in,
@@ -74,7 +76,7 @@ module timer_irq #(
             flush_i        <= 1'b0;
             flush_d        <= 1'b0;
             soft_reset_req <= 1'b0;
-            lpddr_rd_tap   <= 3'd4;
+            lpddr_rd_tap   <= 5'd4;
             dph_active     <= 1'b0;
             dph_write      <= 1'b0;
             dph_addr       <= 8'd0;
@@ -106,7 +108,7 @@ module timer_irq #(
                     4'h6: mtimecmp[31:0]  <= hwdata;
                     4'h7: mtimecmp[63:32] <= hwdata;
                     4'h9: irq_enable      <= hwdata[15:0];
-                    4'hA: lpddr_rd_tap    <= hwdata[2:0];
+                    4'hA: lpddr_rd_tap    <= hwdata[4:0];
                     default: ;
                 endcase
             end
@@ -120,7 +122,7 @@ module timer_irq #(
                 if (hsel && htrans[1] && !hwrite) begin
                     case (haddr[5:2])
                         4'h0: hrdata <= SYS_ID_VAL;
-                        4'h1: hrdata <= {16'd0, CLK_MHZ, 5'd0, 1'b1, mem_init_done, dcm_locked};
+                        4'h1: hrdata <= {16'd0, CLK_MHZ, 4'd0, mem_calib_err, 1'b1, mem_init_done, dcm_locked};
                         4'h4: begin
                             hrdata       <= time_us[31:0];
                             time_hi_snap <= time_us[63:32];
@@ -130,9 +132,10 @@ module timer_irq #(
                         4'h7: hrdata <= mtimecmp[63:32];
                         4'h8: hrdata <= {16'd0, irq_in};
                         4'h9: hrdata <= {16'd0, irq_enable};
-                        4'hA: hrdata <= {29'd0, lpddr_rd_tap};
+                        4'hA: hrdata <= {27'd0, lpddr_rd_tap};
                         4'hB: hrdata <= GW_VER_VAL;
                         4'hC: hrdata <= GW_GIT_VAL;
+                        4'hD: hrdata <= mem_calib_info;
                         default: hrdata <= 32'd0;
                     endcase
                 end

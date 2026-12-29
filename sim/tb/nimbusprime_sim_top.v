@@ -79,6 +79,8 @@ module nimbusprime_sim_top (
 
     wire        eth_mdio_u;
     wire [7:0]  ulpi_data_u;
+    wire [3:0]  ddr_psda_unused_u;
+    wire        ddr_sw_rst_unused_u;
 
     nimbusprime_soc #(
         .BOOT_HEX       ("build/boot.hex"),
@@ -93,6 +95,7 @@ module nimbusprime_sim_top (
         .pll_locked       (1'b1),
         .ddr_init_done    (ddr_init_done),
         .ddr_calib_err    (1'b0),
+        .ddr_calib_info   (32'h3333_4242),
         .btn_user_n       (btn_user_n),
         .led_n            (led_n),
         .uart_tx          (uart_tx),
@@ -137,6 +140,8 @@ module nimbusprime_sim_top (
         .ddr_rd_valid     (ddr_rd_valid),
         .ddr_rd_ready     (ddr_rd_ready),
         .ddr_rd_data      (ddr_rd_data),
+        .ddr_psda         (ddr_psda_unused_u),
+        .ddr_sw_rst       (ddr_sw_rst_unused_u),
         .dbg_cs           (dbg_cs),
         .dbg_ip           (dbg_ip),
         .dbg_halt         (dbg_halt),

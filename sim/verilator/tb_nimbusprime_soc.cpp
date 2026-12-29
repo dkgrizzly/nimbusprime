@@ -800,7 +800,9 @@ int main(int argc, char** argv) {
     std::printf("--- TP20K SoC UART Log ---\n%s--------------------------\n", uart_rx.log.c_str());
 
     uint32_t ram_sig = g_ddr3[0x0400u >> 2] & 0xFFFFu;
-    bool ok = (uart_rx.log.find("[TP20K-BOOT] DDR3 OK OK -> 0x80190000") != std::string::npos) &&
+    bool ok = (uart_rx.log.find("[TP20K-BOOT]") != std::string::npos) &&
+              (uart_rx.log.find("DDR3 OK ") != std::string::npos) &&
+              (uart_rx.log.find("OK -> 0x80190000") != std::string::npos) &&
               (uart_rx.log.find("=== NimbusPrime TP20K Control Plane (ID=0x4E502001) ===") != std::string::npos) &&
               (uart_rx.log.find("[DDR3] QuickDDR3 init_done OK") != std::string::npos) &&
               (uart_rx.log.find("[SD] SDHC card ready") != std::string::npos) &&

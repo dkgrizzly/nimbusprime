@@ -50,6 +50,7 @@ module quickddr3 #(
     // Reference Clock & External Active-Low Reset
     input  wire                 clkin,
     input  wire                 rst_n,
+    input  wire [3:0]           psda_in,
 
     // Generated DDR3 1:4 Clock, Reset & PLL Lock (usable when ASYNC_CLK=0 or downstream)
     output wire                 clk_out,
@@ -118,6 +119,7 @@ module quickddr3 #(
             ) u_pll (
                 .clkin     (clkin),
                 .rst_n     (rst_n),
+                .psda_in   (psda_in),
                 .clk_x4    (clk_x4),
                 .clk_x4_90 (clk_x4_90),
                 .clk_x1    (clk_x1),
@@ -133,6 +135,7 @@ module quickddr3 #(
             ) u_pll (
                 .clkin     (clkin),
                 .rst_n     (rst_n),
+                .psda_in   (psda_in),
                 .clk_x4    (clk_x4),
                 .clk_x4_90 (clk_x4_90),
                 .clk_x1    (clk_x1),

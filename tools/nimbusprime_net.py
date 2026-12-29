@@ -8,32 +8,68 @@ import struct
 import sys
 
 
-def tftp_put(host: str, remote_name: str, data: bytes, port: int = 69, timeout: float = 3.0) -> int:
+def tftp_put(
+    host: str,
+    remote_name: str,
+    data: bytes,
+    port: int = 69,
+    timeout: float = 0.5,
+    retries: int = 8,
+) -> int:
+    """Upload bytes via RFC 1350 TFTP with retransmit on timeout and stale-ACK filtering."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
-    wrq = struct.pack("!H", 2) + remote_name.encode("ascii") + b"\x00octet\x00"
-    sock.sendto(wrq, (host, port))
-    ack, peer = sock.recvfrom(512)
-    op, blk = struct.unpack("!HH", ack[:4])
-    if op != 4 or blk != 0:
-        raise RuntimeError(f"Unexpected TFTP ACK0: op={op} blk={blk}")
+    try:
+        wrq = struct.pack("!H", 2) + remote_name.encode("ascii") + b"\x00octet\x00"
+        peer = None
+        for _ in range(retries):
+            sock.sendto(wrq, (host, port))
+            try:
+                while True:
+                    ack, src = sock.recvfrom(512)
+                    op, blk = struct.unpack("!HH", ack[:4])
+                    if op == 4 and blk == 0:
+                        peer = src
+                        break
+                    if op == 5:
+                        raise RuntimeError(f"TFTP error on WRQ: blk={blk}")
+            except TimeoutError:
+                continue
+            if peer is not None:
+                break
+        if peer is None:
+            raise TimeoutError("TFTP timeout waiting for WRQ ACK0")
 
-    seq = 1
-    off = 0
-    while True:
-        chunk = data[off : off + 512]
-        pkt = struct.pack("!HH", 3, seq & 0xFFFF) + chunk
-        sock.sendto(pkt, peer)
-        ack, _ = sock.recvfrom(512)
-        op, ablk = struct.unpack("!HH", ack[:4])
-        if op != 4 or ablk != (seq & 0xFFFF):
-            raise RuntimeError(f"Unexpected TFTP ACK {seq}: op={op} blk={ablk}")
-        off += len(chunk)
-        seq += 1
-        if len(chunk) < 512:
-            break
-    sock.close()
-    return off
+        seq = 1
+        off = 0
+        while True:
+            chunk = data[off : off + 512]
+            pkt = struct.pack("!HH", 3, seq & 0xFFFF) + chunk
+            acked = False
+            for _ in range(retries):
+                sock.sendto(pkt, peer)
+                try:
+                    while True:
+                        ack, _ = sock.recvfrom(512)
+                        op, ablk = struct.unpack("!HH", ack[:4])
+                        if op == 4 and ablk == (seq & 0xFFFF):
+                            acked = True
+                            break
+                        if op == 5:
+                            raise RuntimeError(f"TFTP error at block {seq}: code={ablk}")
+                except TimeoutError:
+                    continue
+                if acked:
+                    break
+            if not acked:
+                raise TimeoutError(f"TFTP timeout at block {seq} (off={off})")
+            off += len(chunk)
+            seq += 1
+            if len(chunk) < 512:
+                break
+        return off
+    finally:
+        sock.close()
 
 
 def main() -> int:

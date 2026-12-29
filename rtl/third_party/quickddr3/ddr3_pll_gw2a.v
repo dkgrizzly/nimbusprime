@@ -32,6 +32,7 @@ module ddr3_pll_gw2a #(
 )(
     input  wire clkin,       // 27 MHz crystal
     input  wire rst_n,       // active-low external reset
+    input  wire [3:0] psda_in, // dynamic CLKOUTP phase (22.5 deg steps)
     output wire clk_x4,      // 0° HCLK (gated by DHCEN0)
     output wire clk_x4_90,   // +90° lag HCLK (gated by DHCEN1)
     output wire clk_x1,      // 1:4 controller clock (from CLKDIV)
@@ -142,7 +143,7 @@ module ddr3_pll_gw2a #(
         .DYN_ODIV_SEL     ("false"),
         .ODIV_SEL         (ODIV_V),
         .PSDA_SEL         (PSDA_STR),
-        .DYN_DA_EN        ("false"),
+        .DYN_DA_EN        ("true"),
         .DUTYDA_SEL       ("1000"),
         .CLKOUT_FT_DIR    (1'b1),
         .CLKOUTP_FT_DIR   (1'b1),
@@ -153,7 +154,7 @@ module ddr3_pll_gw2a #(
         .CLKOUTP_BYPASS   ("false"),
         .CLKOUTD_BYPASS   ("false"),
         .DYN_SDIV_SEL     (4),
-        .CLKOUTD_SRC      ("CLKOUT"),
+        .CLKOUTD_SRC      ("CLKOUTP"),
         .CLKOUTD3_SRC     ("CLKOUT"),
         .DEVICE           (DEVICE)
     ) u_rpll (
@@ -169,23 +170,25 @@ module ddr3_pll_gw2a #(
         .FBDSEL   (6'd0),
         .IDSEL    (6'd0),
         .ODSEL    (6'd0),
-        .PSDA     (4'd0),
-        .DUTYDA   (4'd0),
+        .PSDA     (psda_in),
+        .DUTYDA   (psda_in ^ 4'b1000),
         .FDLY     (4'd0)
     );
 
-    // Synchronize hclk_stop onto rPLL.CLKOUTD (0°-aligned pll_clk0/4) so its
-    // 1->0 release edge launches deterministically relative to pll_clk0 and
-    // pll_clk90, eliminating the async-27MHz dual-DHCEN 1-FCLK release race.
+    // Synchronize hclk_stop onto rPLL.CLKOUTD (CLKOUTP/4, +90° lag) + buffer delay
+    // so both DHCENs (0° pll_clk0 and +90° pll_clk90) release inside the safe window.
     (* syn_preserve = 1, syn_srlstyle = "registers" *) reg [1:0] hclk_stop_sync = 2'b11;
     always @(posedge pll_clk_div4 or posedge pll_rst) begin
         if (pll_rst) hclk_stop_sync <= 2'b11;
         else         hclk_stop_sync <= {hclk_stop_sync[0], hclk_stop};
     end
 
+    (* syn_keep = 1 *) wire hclk_stop_n  = ~hclk_stop_sync[1];
+    (* syn_keep = 1 *) wire hclk_stop_ce = ~hclk_stop_n;
+
     // Glitch-free dual-HCLK pause/release during phy_rst deassertion
-    DHCEN u_dhcen0 (.CLKIN(pll_clk0),  .CE(hclk_stop_sync[1]), .CLKOUT(clk_x4));
-    DHCEN u_dhcen1 (.CLKIN(pll_clk90), .CE(hclk_stop_sync[1]), .CLKOUT(clk_x4_90));
+    DHCEN u_dhcen0 (.CLKIN(pll_clk0),  .CE(hclk_stop_ce), .CLKOUT(clk_x4));
+    DHCEN u_dhcen1 (.CLKIN(pll_clk90), .CE(hclk_stop_ce), .CLKOUT(clk_x4_90));
 
     CLKDIV #(
         .DIV_MODE ("4"),

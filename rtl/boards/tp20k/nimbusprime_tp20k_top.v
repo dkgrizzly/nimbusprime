@@ -112,6 +112,8 @@ module nimbusprime_tp20k_top (
 
     // QuickDDR3 (GW2A-18C, 128 MB, ASYNC_CLK=0 + lightweight ddr3_toggle_cdc bridge)
     wire         ddr_clk_u, ddr_rst_u, ddr_pll_lock_u;
+    wire [3:0]   ddr_psda_u;
+    wire         ddr_sw_rst_u;
     wire         ddr_init_done, ddr_calib_err;
     wire         qddr_init_done, qddr_calib_err;
     wire [31:0]  ddr_calib_info_u;
@@ -132,7 +134,7 @@ module nimbusprime_tp20k_top (
         .STRB_W (16)
     ) u_ddr3_cdc (
         .usr_clk       (clk_25),
-        .usr_rst_n     (rst_n),
+        .usr_rst_n     (rst_n && !ddr_sw_rst_u),
         .usr_init_done (ddr_init_done),
         .usr_calib_err (ddr_calib_err),
         .usr_req_valid (ddr_req_valid),
@@ -174,7 +176,8 @@ module nimbusprime_tp20k_top (
         .SIM_FAST   (0)
     ) u_qddr3 (
         .clkin       (clk_27),
-        .rst_n       (btn_n[0]),
+        .rst_n       (btn_n[0] && !ddr_sw_rst_u),
+        .psda_in     (ddr_psda_u),
         .clk_out     (ddr_clk_u),
         .rst_out     (ddr_rst_u),
         .pll_lock    (ddr_pll_lock_u),
@@ -230,6 +233,7 @@ module nimbusprime_tp20k_top (
         .pll_locked       (pll_locked),
         .ddr_init_done    (ddr_init_done),
         .ddr_calib_err    (ddr_calib_err),
+        .ddr_calib_info   (ddr_calib_info_u),
         .btn_user_n       (btn_user_n),
         .led_n            (led_n),
         .uart_tx          (uart_tx),
@@ -274,6 +278,8 @@ module nimbusprime_tp20k_top (
         .ddr_rd_valid     (ddr_rd_valid),
         .ddr_rd_ready     (ddr_rd_ready),
         .ddr_rd_data      (ddr_rd_data),
+        .ddr_psda         (ddr_psda_u),
+        .ddr_sw_rst       (ddr_sw_rst_u),
         .dbg_cs           (dbg_cs_u),
         .dbg_ip           (dbg_ip_u),
         .dbg_halt         (dbg_halt_u),

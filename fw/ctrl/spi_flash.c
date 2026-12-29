@@ -26,7 +26,7 @@ static uint8_t spi_xfer(uint8_t b)
 
 static void spi_cs(int en)
 {
-    SPI_CTRL = en ? 1u : 0u; /* clk_div=0 -> 12.5 MHz @ 25 MHz SoC */
+    SPI_CTRL = (2u << 8) | (en ? 1u : 0u); /* clk_div=2 -> 3.0 MHz @ 18 MHz SoC */
 }
 
 static void spi_wait_wip(void)

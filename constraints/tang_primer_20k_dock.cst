@@ -252,3 +252,6 @@ IO_LOC  "ddr_odt"     R3;
 IO_PORT "ddr_odt"     IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
 IO_LOC  "ddr_reset_n" B9;
 IO_PORT "ddr_reset_n" IO_TYPE=SSTL15 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=1.5;
+
+# Pin QuickDDR3 rPLL to PLL_L[0] so CLKOUT/CLKOUTP HCLK skew matches ddr3_pll_gw2a.v calibration
+INS_LOC "u_qddr3/g_pll_gw2a.u_pll/u_rpll" PLL_L[0];

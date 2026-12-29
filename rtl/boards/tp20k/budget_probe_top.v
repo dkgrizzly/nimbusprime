@@ -113,6 +113,7 @@ module budget_probe_top (
     ) u_qddr3 (
         .clkin       (clk_27),
         .rst_n       (btn_n),
+        .psda_in     (4'd4),
         .clk_out     (ddr_clk_u),
         .rst_out     (ddr_rst_u),
         .pll_lock    (ddr_pll_lock_u),
@@ -372,7 +373,7 @@ module budget_probe_top (
         .uart_txd(uart_tx), .uart_rxd(uart_rx)
     );
 
-    wire [2:0]  dram_tap_u;
+    wire [4:0]  dram_tap_u;
     wire        flush_i_u, flush_d_u, soft_rst_u;
     wire [15:0] tim_irq_out_u;
     timer_irq #(.SYS_ID_VAL(32'h4E50_2001), .CLK_MHZ(25)) u_tim (
@@ -380,6 +381,7 @@ module budget_probe_top (
         .hsel(d_sel_tim), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(tim_hrdata), .hreadyout(tim_hrdy), .hresp(),
         .dcm_locked(pll_locked), .mem_init_done(ddr_init_done),
+        .mem_calib_err(1'b0), .mem_calib_info(32'd0),
         .flush_i(flush_i_u), .flush_d(flush_d_u), .soft_reset_req(soft_rst_u),
         .lpddr_rd_tap(dram_tap_u),
         .irq_in({10'd0, irq_to_cpu}), .irq_out(tim_irq_out_u), .timer_irq_out(timer_irq_to_cpu)
