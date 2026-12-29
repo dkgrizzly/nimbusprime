@@ -37,7 +37,7 @@ From the `27.000 MHz` crystal (`H11`):
   - `VIDEO_MODE=2` (`640×512@60`, default): `IDIV_SEL=0, FBDIV_SEL=4, ODIV_SEL=4` -> `135.000 MHz` TMDS `FCLK`, `27.000 MHz` `pix_clk` (`640×500` active Nimbus centered with 6 px top/bottom border).
   - `VIDEO_MODE=0` (`1280×1024@60`): `IDIV_SEL=0, FBDIV_SEL=19, ODIV_SEL=2` -> `540.000 MHz` TMDS `FCLK`, `108.000 MHz` `pix_clk`.
   - `VIDEO_MODE=1` (`1280×720@60`): `IDIV_SEL=3, FBDIV_SEL=54, ODIV_SEL=2` -> `371.250 MHz` TMDS `FCLK`, `74.250 MHz` `pix_clk`.
-- **`u_qddr3` (`ddr3_pll_gw2a.v`, `FREQ_MODE=1`, `ASYNC_CLK=0`):** Placed at `PLL_L[0]` (`constraints/tang_primer_20k_dock.cst`), `27 / 1 * 11 = 297.000 MHz` DDR3 CK / `74.250 MHz` `clk_x1`, bridged safely to the `18.000 MHz` SoC clock via `ddr3_toggle_cdc.v` (`0` `RAM16`). Uses `CLKOUTD_SRC="CLKOUTP"` + preserved 2-inverter `hclk_stop_ce` dual-`DHCEN` gating to eliminate 1-FCLK write-word shifts, plus dynamic 16-step `PSDA` write-eye calibration (`0x1000_0028[4:0]` = `ddr_sw_rst` + `psda_in[3:0]`; live Dock silicon measures passing steps `[5..10]` = `135°` eye and centers at `P=7`, `157.5°`).
+- **`u_qddr3` (`ddr3_pll_gw2a.v`, `FREQ_MODE=1`, `ASYNC_CLK=0`):** Placed at `PLL_L[0]` (`constraints/tang_primer_20k_dock.cst`), `27 / 1 * 11 = 297.000 MHz` DDR3 CK / `74.250 MHz` `clk_x1`, bridged safely to the `18.000 MHz` SoC clock via `ddr3_toggle_cdc.v` (`0` `RAM16`). Uses `CLKOUTD_SRC="CLKOUTP"` + preserved 2-inverter `hclk_stop_ce` dual-`DHCEN` gating to eliminate 1-FCLK write-word shifts, plus dynamic 16-step `PSDA` write-eye calibration (`0x1000_0028[4:0]` = `ddr_sw_rst` + `psda_in[3:0]`; live Dock silicon dynamically measures a `135°` 6-step passing eye per PnR build, e.g. `[7..12]` centered at `P=9` on the current bitstream, `[5..10]` centered at `P=7` on earlier builds).
 - **`eth_ref_clk` (`A9`, `50.000 MHz`):** RMII reference clock domain for `RTL8201F`.
 - **`u_pll_ulpi` (`rPLL`, `PLL_R[0]` on `T15` / `RPLL1_T_in`, `60.000 MHz`):** `FCLKIN="60"`, `IDIV_SEL=0, FBDIV_SEL=0, ODIV_SEL=16`, driving `ulpi_clk_int` from `CLKOUTP` with `PSDA_SEL="1110"` (`-45°` / `-2.083 ns`) onto `PRIMARY` global routing to eliminate generic routing skew (`PR1014`) and center ULPI RX/TX timing against `USB3317`.
 
@@ -62,15 +62,15 @@ Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` C
 
 ---
 
-## 4. Planned `128 MB` DDR3 & `4 MB` SPI Flash Maps
+## 4. `128 MB` DDR3 & `4 MB` SPI Flash Maps
 
 ### 4.1 128 MB DDR3 (`0x8000_0000 – 0x87FF_FFFF`)
 | Address Range | Size | Purpose |
 | :--- | :--- | :--- |
 | `0x8000_0000 – 0x8017_FFFF` | `1.5 MB` | RM Nimbus PC-186 Main RAM (Banks 0/1/2) |
 | `0x8018_0000 – 0x8018_FFFF` | `64 KB` | Active Nimbus BIOS ROM (`BIOS_IN_EXT=1`, cached via L1) |
-| `0x8019_0000 – 0x801F_DFFF` | `440 KB` | `ctrl_fw` DDR3-XIP `.text` / `.rodata` |
-| `0x801F_E000 – 0x801F_EFFF` | `4 KB` | HTTP console TX ring buffer |
+| `0x8019_0000 – 0x801F_EFFF` | `444 KB` | `ctrl_fw` DDR3-XIP `.text` / `.rodata` / `.data` / `.bss` (incl. HTTP console TX ring, `8 KB` OSD shadow buffers, write-back dirty bitmaps) + stack (`__stack_top = 0x801FF000`) |
+| `0x801F_F000 – 0x801F_FFFF` | `4 KB` | Stage-1 bootloader DDR3 scratch (`DDR3_CAL_SCR`) |
 | `0x8020_0000 – 0x802F_FFFF` | `1 MB` | Mounted Floppy Drive A (`720 KB` raw) |
 | `0x8030_0000 – 0x803F_FFFF` | `1 MB` | Mounted Floppy Drive B (`720 KB` raw) |
 | `0x8040_0000 – 0x813F_FFFF` | `16 MB` | TFTP / HTTP / USB / MicroSD staging buffer |
@@ -80,9 +80,9 @@ Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` C
 | Offset Range | Size | Purpose |
 | :--- | :--- | :--- |
 | `0x000000 – 0x1BFFFF` | `1.75 MB` | FPGA Bitstream (`.fs` / `.bin`; `.bin` is `~907 KB`) |
-| `0x1C0000 – 0x1FFFFF` | `256 KB` | `PNFW` Stage-2 Control Firmware (16 B header + `ctrl.bin`) |
+| `0x1C0000 – 0x1FFFFF` | `256 KB` | `PNFW` Stage-2 Control Firmware (16 B header + `ctrl.bin`; currently `~84 KB`) |
 | `0x300000 – 0x37FFFF` | `512 KB` | `PNRM` Multi-Slot Nimbus BIOS Pack (`v1.32f`, `v1.31a`, `v1.40d`) |
-| `0x380000 – 0x38FFFF` | `64 KB` | `PNCF` v2 (`48 B`) Persistent `ER59256` NVRAM + Settings (incl. audio atten/mute; auto-migrates v1 `44 B`) |
+| `0x380000 – 0x38FFFF` | `64 KB` | `PNCF` v2 (`48 B`) Persistent `ER59256` NVRAM + Settings (incl. audio atten/mute; `mk_flash_tp20k.py` emits a `44 B` v1 initial seed that firmware auto-migrates to `48 B` v2 on first save) |
 
 ---
 
@@ -96,3 +96,17 @@ Unlike Pano G2 (which always sat behind a `USB2514` High-Speed hub), the Tang Pr
    - Configuration descriptors up to `512 B` are read before `SET_CONFIGURATION`, `PID_NYET` is accepted on Status OUT ZLP handshakes, and composite HID devices (such as USB HID gadgets/KVMs and Logitech Unifying Receiver `046d:c52b`: Boot Keyboard `SubClass=1, Protocol=1` + Boot Mouse `SubClass=1, Protocol=2`) are polled concurrently.
 2. **USB 2.0 Hub Mode:**
    - When a High-Speed USB 2.0 hub (`bDeviceClass == 0x09`) is plugged in, `usb_host.c` enumerates the hub ports, routes HS downstream devices directly (`use_split=0`), and routes LS/FS downstream devices (including a Logitech Unifying Receiver plugged into a hub) using ULPI **SPLIT** (`SSPLIT` / `CSPLIT`, `use_split=1`).
+
+---
+
+## 6. Control-Plane OSD & Storage Architecture
+
+- **Double-Buffered Floating `70×21` OSD (`fw/ctrl/kvm_osd.c`):**
+  - Renders into software shadow buffers (`g_osd_back` / `g_osd_front`, `8 KB` total in DDR3 `.bss`) inside the `80×25` hardware OSD BRAM (`NMB_OSD_CELL`). `osd_commit()` writes only changed cells inside the `70×21` window so the hardware OSD is never cleared mid-frame.
+  - Stages the complete initial frame via `kvm_osd_redraw()` **before** asserting `NMB_CTRL_OSD_EN` (both in `kvm_osd_exec_cmd('m')` and the UDP `"OSD"` handler in `fw/ctrl/net_eth.c`) to eliminate open-time blank/stale flashes.
+  - Isolates USB HID modifiers from the Nimbus while the OSD is open; global audio hotkeys (`Shift+F10`/`F11`/`F12` and HID media keys `0x7F`/`0x80`/`0x81`) and `~` UART/HTTP commands (`~?`, `~m`, `~-`, `~+`, `~w`) work at all times.
+- **R/W FAT16/FAT32 Engine (`fw/ctrl/fat_fs.{h,c}`, `sim/tests/test_fat_fs.c`):**
+  - Host-testable (`-DFAT_FS_HOST_TEST`, `make test-m8-fat`) filesystem layer over MicroSD SPI (`CMD9` CSD v1/v2 capacity + `CMD24` single-block write) and USB MSC (`SCSI READ CAPACITY(10)` + `WRITE(10)`).
+  - Supports the File Manager (browse, mkdir, rename, delete, same-volume & SD↔USB copy with progress callback) and double-confirmed FAT32/FAT16 volume formatting (MBR, VBR, FSInfo/backup, FAT1/FAT2, root directory, volume label).
+- **Sector-Level DDR3 Write-Back Cache (`fw/ctrl/blk_srv.c`):**
+  - Maintains per-drive dirty bitmaps in DDR3 `.bss` for mounted Floppy `A:`, Floppy `B:`, and SASI images with a `1.5 s` lazy idle flush (`4` sectors/poll), unaligned read-modify-write support (`+13 B` `PCM\0` floppy headers), synchronous flush before eject/remount/blank/format/reset, manual Flush All (`~w`), and Save As.
