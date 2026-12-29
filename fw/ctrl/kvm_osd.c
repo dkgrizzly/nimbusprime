@@ -270,13 +270,32 @@ static uint8_t vol_percent(void)
 /* ------------------------------------------------------------------------- */
 /* OSD cell drawing primitives                                                */
 /* ------------------------------------------------------------------------- */
+/* Software double-buffer for flicker-free diff-only commits to OSD BRAM */
+static uint16_t g_osd_back[OSD_ROWS * OSD_COLS];
+static uint16_t g_osd_front[OSD_ROWS * OSD_COLS];
+
 static void osd_put_cell(uint32_t row, uint32_t col, char ch, uint8_t attr)
 {
     if (row >= OSD_ROWS || col >= OSD_COLS)
         return;
     if (ch >= 'a' && ch <= 'z')
         ch = (char)(ch - 32);
-    NMB_OSD_CELL(row * OSD_COLS + col) = ((uint32_t)attr << 8) | (uint8_t)ch;
+    g_osd_back[row * OSD_COLS + col] = (uint16_t)(((uint32_t)attr << 8) | (uint8_t)ch);
+}
+
+static void osd_commit(void)
+{
+    for (uint32_t r = WIN_ROW; r < WIN_ROW + WIN_H; ++r) {
+        uint32_t base = r * OSD_COLS;
+        for (uint32_t c = WIN_COL; c < WIN_COL + WIN_W; ++c) {
+            uint32_t idx = base + c;
+            uint16_t v = g_osd_back[idx];
+            if (v != g_osd_front[idx]) {
+                NMB_OSD_CELL(idx) = v;
+                g_osd_front[idx] = v;
+            }
+        }
+    }
 }
 
 static void osd_fill_win_row(uint32_t row, char ch, uint8_t attr)
@@ -301,17 +320,6 @@ static void osd_draw_item(uint32_t row, uint8_t selected, const char *label)
 
 static void osd_clear_frame(void)
 {
-    for (uint32_t r = 0u; r < OSD_ROWS; ++r) {
-        if (r < WIN_ROW || r >= WIN_ROW + WIN_H) {
-            for (uint32_t c = 0u; c < OSD_COLS; ++c)
-                NMB_OSD_CELL(r * OSD_COLS + c) = 0x0020u;
-        } else {
-            for (uint32_t c = 0u; c < WIN_COL; ++c)
-                NMB_OSD_CELL(r * OSD_COLS + c) = 0x0020u;
-            for (uint32_t c = WIN_COL + WIN_W; c < OSD_COLS; ++c)
-                NMB_OSD_CELL(r * OSD_COLS + c) = 0x0020u;
-        }
-    }
     for (uint32_t r = WIN_ROW; r < WIN_ROW + WIN_H; ++r)
         osd_fill_win_row(r, ' ', ATTR_BG);
     osd_fill_win_row(ROW_HDR, ' ', ATTR_HDR);
@@ -348,6 +356,7 @@ static void osd_progress_cb(uint32_t done, uint32_t total)
     (void)app_str(bar, p, sizeof(bar), " PCT");
     osd_fill_win_row(ROW_MSG, ' ', ATTR_HI);
     osd_puts_clip(ROW_MSG, WIN_INNER_COL, WIN_COL + WIN_W - 1u, bar, ATTR_HI);
+    osd_commit();
 }
 
 void uart_put_ip(const uint8_t ip[4])
@@ -1126,8 +1135,11 @@ static void render_page_net_info(void)
 
 void kvm_osd_init(void)
 {
-    for (uint32_t c = 0u; c < OSD_COLS * OSD_ROWS; ++c)
+    for (uint32_t c = 0u; c < OSD_COLS * OSD_ROWS; ++c) {
+        g_osd_back[c]  = 0x0020u;
+        g_osd_front[c] = 0x0020u;
         NMB_OSD_CELL(c) = 0x0020u;
+    }
 }
 
 void kvm_osd_redraw(void)
@@ -1151,6 +1163,7 @@ void kvm_osd_redraw(void)
         case OSD_PAGE_NET_INFO:   render_page_net_info();   break;
         default:                  g_osd_page = OSD_PAGE_MAIN; render_page_main(); break;
     }
+    osd_commit();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1294,6 +1307,7 @@ static void osd_submit_confirm(void)
         osd_draw_chrome("Formatting Storage...",
                         g_fmt_dev == FAT_DEV_SD ? "Writing MicroSD filesystem" : "Writing USB filesystem",
                         "Please wait...");
+        osd_commit();
         int rc = fat_format_volume(g_fmt_dev, g_fmt_fat32, g_fmt_label, osd_progress_cb);
         osd_set_msg(rc == 0 ? "Format complete." : "Format failed.");
         g_osd_page = OSD_PAGE_FORMAT;
@@ -1501,6 +1515,7 @@ static void osd_handle_enter(void)
     } else if (g_osd_page == OSD_PAGE_FM_DEST) {
         if (g_osd_cursor == 0u) {
             osd_draw_chrome("Copying File...", g_act_ent.name, "Please wait...");
+            osd_commit();
             int rc = fat_copy_file(&g_act_src_vol, &g_act_ent, &g_dst_vol,
                                    g_dst_stack[g_dst_depth], g_act_ent.name, osd_progress_cb);
             osd_set_msg(rc == 0 ? "Copy complete." : "Copy failed.");
@@ -1897,9 +1912,9 @@ static void kvm_osd_exec_cmd(uint8_t c)
             g_osd_page = OSD_PAGE_MAIN;
             g_osd_cursor = 0u; g_osd_scroll = 0u;
             osd_set_msg("");
+            kvm_osd_redraw();
         }
         nmb_apply_ctrl();
-        kvm_osd_redraw();
         uart_puts(g_pn.osd_visible ? "[OSD] ON\n" : "[OSD] OFF\n");
     } else if (c == '1' || c == '2' || c == '3') {
         uint8_t slot = (uint8_t)(c - '1');
@@ -1965,7 +1980,7 @@ void kvm_osd_poll(void)
         uint32_t now = SYS_TIME_LO;
         if ((uint32_t)(now - g_last_mon_us) >= 200000u) {
             g_last_mon_us = now;
-            render_page_cpu_mon();
+            kvm_osd_redraw();
         }
     }
 
