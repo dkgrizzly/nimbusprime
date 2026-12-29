@@ -1940,6 +1940,9 @@ static void kvm_osd_exec_cmd(uint8_t c)
     } else if (c == 'w') {
         blk_flush_all();
         uart_puts("[WB] Flushed all\n");
+    } else if (c == 'U') {
+        usb_host_init_and_scan();
+        kvm_osd_redraw();
     } else if (c == 'r') {
         blk_flush_all();
         nmb_reset_pulse();

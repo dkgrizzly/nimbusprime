@@ -12,6 +12,7 @@
 #define PID_NAK   0xAu
 #define PID_DATA1 0xBu
 #define PID_SETUP 0xDu
+#define PID_STALL 0xEu
 
 typedef struct {
     uint8_t  valid;
@@ -31,6 +32,7 @@ static uint8_t       g_hub_addr      = 0u;
 static uint8_t       g_msc_addr      = 0u;
 static uint8_t       g_msc_ep_in     = 1u;
 static uint8_t       g_msc_ep_out    = 2u;
+static uint8_t       g_msc_ep0_mps   = 64u;
 static uint16_t      g_msc_mps       = 512u;
 static uint8_t       g_msc_use_split = 0u;
 static uint8_t       g_msc_port      = 0u;
@@ -39,8 +41,25 @@ static uint8_t       g_msc_dt_out    = 0u;
 static uint32_t      g_msc_tag       = 1u;
 static uint32_t      g_msc_sectors   = 0u;
 
+typedef struct {
+    uint8_t  addr;
+    uint8_t  if_num;
+    uint8_t  ep_in;
+    uint8_t  ep_out;
+    uint8_t  ep0_mps;
+    uint8_t  use_split;
+    uint8_t  port;
+    uint16_t mps;
+} usb_msc_cand_t;
+
+static usb_msc_cand_t g_msc_cands[4];
+static uint8_t        g_msc_cand_cnt = 0u;
+static uint8_t        g_msc_cur_if   = 0u;
+static uint32_t       g_last_msc_us  = 0u;
+
 static usb_hid_dev_t g_kbd;
 static usb_hid_dev_t g_mouse;
+static uint8_t       g_hid_err_cnt    = 0u;
 static uint8_t       g_prev_mod       = 0u;
 static uint8_t       g_prev_keys[6];
 static uint8_t       g_prev_mouse_btn = 0u;
@@ -359,31 +378,59 @@ static int usb_bulk_out(const uint8_t *buf, uint32_t len)
         if (g_msc_use_split) {
             ulpi_set_split(g_hub_addr, 0u, g_msc_port, 0u, 2u);
             uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_OUT, chunk, g_msc_dt_out, 1u, 0u, 1u);
-            if (stat_pid(st) != PID_ACK)
+            uint8_t sp = stat_pid(st);
+            if (sp == PID_STALL)
+                return -2;
+            if (sp != PID_ACK)
                 return -1;
             ulpi_set_split(g_hub_addr, 1u, g_msc_port, 0u, 2u);
             for (int r = 0; r < 16; ++r) {
                 st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_OUT, 0u, g_msc_dt_out, 0u, 0u, 1u);
-                if (stat_pid(st) == PID_ACK)
+                sp = stat_pid(st);
+                if (sp == PID_ACK)
                     break;
-                if (stat_pid(st) != PID_NYET && stat_pid(st) != PID_NAK)
+                if (sp == PID_STALL)
+                    return -2;
+                if (sp != PID_NYET && sp != PID_NAK)
                     return -1;
             }
+            g_msc_dt_out ^= 1u;
+            off += chunk;
         } else {
-            uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_OUT, chunk, g_msc_dt_out, 1u, 0u, 0u);
-            uint8_t p = stat_pid(st);
-            if (p == PID_NYET) {
-                for (int r = 0; r < 16; ++r) {
-                    st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_PING, 0u, 0u, 0u, 0u, 0u);
-                    if (stat_pid(st) == PID_ACK)
-                        break;
-                }
-            } else if (p != PID_ACK) {
+            uint8_t p = 0u;
+            for (int r = 0; r < 2000; ++r) {
+                ulpi_wr_tx(buf + off, chunk);
+                uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_OUT, chunk, g_msc_dt_out, 1u, 0u, 0u);
+                p = stat_pid(st);
+                if (p == PID_ACK || p == PID_NYET)
+                    break;
+                if (p == PID_STALL)
+                    return -2;
+                if (p != PID_NAK)
+                    return -1;
+                delay_us(50u);
+            }
+            if (p != PID_ACK && p != PID_NYET)
                 return -1;
+            g_msc_dt_out ^= 1u;
+            off += chunk;
+            if (p == PID_NYET && off < len) {
+                uint8_t pp = 0u;
+                for (int r = 0; r < 2000; ++r) {
+                    uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_out, PID_PING, 0u, 0u, 0u, 0u, 0u);
+                    pp = stat_pid(st);
+                    if (pp == PID_ACK)
+                        break;
+                    if (pp == PID_STALL)
+                        return -2;
+                    if (pp != PID_NAK)
+                        return -1;
+                    delay_us(50u);
+                }
+                if (pp != PID_ACK)
+                    return -1;
             }
         }
-        g_msc_dt_out ^= 1u;
-        off += chunk;
     }
     return 0;
 }
@@ -397,7 +444,10 @@ static int usb_bulk_in(uint8_t *buf, uint32_t len)
             for (int r = 0; r < 32; ++r) {
                 ulpi_set_split(g_hub_addr, 0u, g_msc_port, 0u, 2u);
                 uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_in, PID_IN, 0u, 0u, 0u, 0u, 1u);
-                if (stat_pid(st) != PID_ACK)
+                uint8_t sp = stat_pid(st);
+                if (sp == PID_STALL)
+                    return -2;
+                if (sp != PID_ACK)
                     return -1;
                 ulpi_set_split(g_hub_addr, 1u, g_msc_port, 0u, 2u);
                 for (int cr = 0; cr < 16; ++cr) {
@@ -405,6 +455,8 @@ static int usb_bulk_in(uint8_t *buf, uint32_t len)
                     p = stat_pid(st);
                     if (p == PID_DATA0 || p == PID_DATA1 || p == PID_NAK)
                         break;
+                    if (p == PID_STALL)
+                        return -2;
                     if (p != PID_NYET)
                         return -1;
                 }
@@ -412,13 +464,16 @@ static int usb_bulk_in(uint8_t *buf, uint32_t len)
                     break;
             }
         } else {
-            for (int r = 0; r < 32; ++r) {
+            for (int r = 0; r < 2000; ++r) {
                 uint32_t st = ulpi_tx_pkt(g_msc_addr, g_msc_ep_in, PID_IN, 0u, g_msc_dt_in, 0u, 1u, 0u);
                 p = stat_pid(st);
                 if (p == PID_DATA0 || p == PID_DATA1)
                     break;
+                if (p == PID_STALL)
+                    return -2;
                 if (p != PID_NAK)
                     return -1;
+                delay_us(50u);
             }
         }
         if (p != PID_DATA0 && p != PID_DATA1)
@@ -436,10 +491,18 @@ static int usb_bulk_in(uint8_t *buf, uint32_t len)
     return (int)off;
 }
 
-int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
+static void usb_msc_clear_halt(uint8_t ep_addr)
 {
-    if (!g_pn.usb_msc_ok || !dst512)
-        return -1;
+    (void)usb_ctrl_ep0(g_msc_addr, g_msc_ep0_mps, g_msc_use_split, g_msc_port, 0u,
+                       0x02u, 0x01u, 0u, ep_addr, 0, 0u);
+    if ((ep_addr & 0x80u) != 0u)
+        g_msc_dt_in = 0u;
+    else
+        g_msc_dt_out = 0u;
+}
+
+static int usb_msc_bot(const uint8_t *cdb, uint8_t cdb_len, uint8_t dir_in, uint8_t *buf, uint32_t len)
+{
     uint8_t cbw[31];
     for (int i = 0; i < 31; ++i)
         cbw[i] = 0u;
@@ -449,88 +512,239 @@ int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
     cbw[5] = (uint8_t)(tag >> 8);
     cbw[6] = (uint8_t)(tag >> 16);
     cbw[7] = (uint8_t)(tag >> 24);
-    cbw[8] = 0x00u; cbw[9] = 0x02u; /* 512 bytes */
-    cbw[12] = 0x80u;                 /* Data IN */
-    cbw[14] = 10u;                   /* CDB length */
-    cbw[15] = 0x28u;                 /* SCSI READ(10) */
-    cbw[17] = (uint8_t)(lba >> 24);
-    cbw[18] = (uint8_t)(lba >> 16);
-    cbw[19] = (uint8_t)(lba >> 8);
-    cbw[20] = (uint8_t)(lba);
-    cbw[23] = 1u;                    /* 1 sector */
+    cbw[8]  = (uint8_t)(len);
+    cbw[9]  = (uint8_t)(len >> 8);
+    cbw[10] = (uint8_t)(len >> 16);
+    cbw[11] = (uint8_t)(len >> 24);
+    cbw[12] = dir_in ? 0x80u : 0x00u;
+    cbw[14] = cdb_len;
+    for (uint8_t i = 0u; i < cdb_len && i < 16u; ++i)
+        cbw[15u + i] = cdb[i];
 
-    if (usb_bulk_out(cbw, 31u) != 0)
+    int rc = usb_bulk_out(cbw, 31u);
+    if (rc == -2) {
+        usb_msc_clear_halt(g_msc_ep_out);
         return -1;
-    if (usb_bulk_in(dst512, 512u) < 512)
+    }
+    if (rc != 0)
         return -1;
+
+    if (len > 0u && buf) {
+        if (dir_in) {
+            rc = usb_bulk_in(buf, len);
+            if (rc == -2) {
+                usb_msc_clear_halt((uint8_t)(0x80u | g_msc_ep_in));
+            } else if (rc < 0) {
+                return -1;
+            }
+        } else {
+            rc = usb_bulk_out(buf, len);
+            if (rc == -2) {
+                usb_msc_clear_halt(g_msc_ep_out);
+            } else if (rc != 0) {
+                return -1;
+            }
+        }
+    }
+
     uint8_t csw[13];
-    if (usb_bulk_in(csw, 13u) < 13)
+    rc = usb_bulk_in(csw, 13u);
+    if (rc == -2) {
+        usb_msc_clear_halt((uint8_t)(0x80u | g_msc_ep_in));
+        rc = usb_bulk_in(csw, 13u);
+    }
+    if (rc < 13)
         return -1;
-    return (csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0u) ? 0 : -1;
+    if (csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S')
+        return -1;
+    return (int)csw[12];
+}
+
+static int usb_msc_request_sense(uint8_t sense18[18])
+{
+    uint8_t cdb[6];
+    cdb[0] = 0x03u; cdb[1] = 0u; cdb[2] = 0u; cdb[3] = 0u; cdb[4] = 18u; cdb[5] = 0u;
+    for (int i = 0; i < 18; ++i)
+        sense18[i] = 0u;
+    return usb_msc_bot(cdb, 6u, 1u, sense18, 18u);
+}
+
+int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
+{
+    if (!g_pn.usb_msc_ok || !dst512)
+        return -1;
+    uint8_t cdb[10];
+    for (int i = 0; i < 10; ++i)
+        cdb[i] = 0u;
+    cdb[0] = 0x28u; /* SCSI READ(10) */
+    cdb[2] = (uint8_t)(lba >> 24);
+    cdb[3] = (uint8_t)(lba >> 16);
+    cdb[4] = (uint8_t)(lba >> 8);
+    cdb[5] = (uint8_t)(lba);
+    cdb[8] = 1u;
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        int st = usb_msc_bot(cdb, 10u, 1u, dst512, 512u);
+        if (st == 0)
+            return 0;
+        if (st == 1) {
+            uint8_t sense[18];
+            (void)usb_msc_request_sense(sense);
+            continue;
+        }
+        return -1;
+    }
+    return -1;
 }
 
 int usb_msc_write_sector(uint32_t lba, const uint8_t *src512)
 {
     if (!g_pn.usb_msc_ok || !src512)
         return -1;
-    uint8_t cbw[31];
-    for (int i = 0; i < 31; ++i)
-        cbw[i] = 0u;
-    cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
-    uint32_t tag = g_msc_tag++;
-    cbw[4] = (uint8_t)(tag);
-    cbw[5] = (uint8_t)(tag >> 8);
-    cbw[6] = (uint8_t)(tag >> 16);
-    cbw[7] = (uint8_t)(tag >> 24);
-    cbw[8] = 0x00u; cbw[9] = 0x02u; /* 512 bytes */
-    cbw[12] = 0x00u;                 /* Data OUT */
-    cbw[14] = 10u;                   /* CDB length */
-    cbw[15] = 0x2Au;                 /* SCSI WRITE(10) */
-    cbw[17] = (uint8_t)(lba >> 24);
-    cbw[18] = (uint8_t)(lba >> 16);
-    cbw[19] = (uint8_t)(lba >> 8);
-    cbw[20] = (uint8_t)(lba);
-    cbw[23] = 1u;                    /* 1 sector */
+    uint8_t cdb[10];
+    for (int i = 0; i < 10; ++i)
+        cdb[i] = 0u;
+    cdb[0] = 0x2Au; /* SCSI WRITE(10) */
+    cdb[2] = (uint8_t)(lba >> 24);
+    cdb[3] = (uint8_t)(lba >> 16);
+    cdb[4] = (uint8_t)(lba >> 8);
+    cdb[5] = (uint8_t)(lba);
+    cdb[8] = 1u;
 
-    if (usb_bulk_out(cbw, 31u) != 0)
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        int st = usb_msc_bot(cdb, 10u, 0u, (uint8_t *)src512, 512u);
+        if (st == 0)
+            return 0;
+        if (st == 1) {
+            uint8_t sense[18];
+            (void)usb_msc_request_sense(sense);
+            continue;
+        }
         return -1;
-    if (usb_bulk_out(src512, 512u) != 0)
-        return -1;
-    uint8_t csw[13];
-    if (usb_bulk_in(csw, 13u) < 13)
-        return -1;
-    return (csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0u) ? 0 : -1;
+    }
+    return -1;
 }
 
-static uint32_t usb_msc_read_capacity(void)
+static void usb_msc_ready_init(uint8_t verbose)
 {
-    uint8_t cbw[31];
-    for (int i = 0; i < 31; ++i)
-        cbw[i] = 0u;
-    cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
-    uint32_t tag = g_msc_tag++;
-    cbw[4] = (uint8_t)(tag);
-    cbw[5] = (uint8_t)(tag >> 8);
-    cbw[6] = (uint8_t)(tag >> 16);
-    cbw[7] = (uint8_t)(tag >> 24);
-    cbw[8] = 8u;     /* 8 bytes response */
-    cbw[12] = 0x80u; /* Data IN */
-    cbw[14] = 10u;
-    cbw[15] = 0x25u; /* SCSI READ CAPACITY(10) */
+    uint8_t tur[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint8_t sense[18];
+    int ready = 0;
 
-    if (usb_bulk_out(cbw, 31u) != 0)
-        return 0u;
+    if (verbose) {
+        for (int r = 0; r < 6; ++r) {
+            int st = usb_msc_bot(tur, 6u, 0u, 0, 0u);
+            if (st == 0) {
+                ready = 1;
+                break;
+            }
+            if (st == 1 && usb_msc_request_sense(sense) == 0) {
+                uint8_t key = sense[2] & 0x0Fu;
+                uint8_t asc = sense[12];
+                uart_puts("[USB] MSC IF=");
+                uart_puthex8(g_msc_cur_if);
+                uart_puts(" sense=");
+                uart_puthex8(key);
+                uart_putc('/');
+                uart_puthex8(asc);
+                uart_puts("\n");
+                if (key == 0x02u && asc == 0x3Au) {
+                    uart_puts("[USB] MSC IF=");
+                    uart_puthex8(g_msc_cur_if);
+                    uart_puts(" not ready\n");
+                    return;
+                }
+            }
+            delay_us(50000u);
+        }
+        if (!ready) {
+            uart_puts("[USB] MSC IF=");
+            uart_puthex8(g_msc_cur_if);
+            uart_puts(" not ready\n");
+            return;
+        }
+    } else {
+        int st = usb_msc_bot(tur, 6u, 0u, 0, 0u);
+        if (st == 1 && usb_msc_request_sense(sense) == 0) {
+            uint8_t key = sense[2] & 0x0Fu;
+            uint8_t asc = sense[12];
+            if (key == 0x02u && asc == 0x3Au)
+                return;
+            if (key == 0x06u)
+                st = usb_msc_bot(tur, 6u, 0u, 0, 0u);
+        }
+        if (st != 0)
+            return;
+        ready = 1;
+    }
+
+    uint8_t rcap[10];
+    for (int i = 0; i < 10; ++i)
+        rcap[i] = 0u;
+    rcap[0] = 0x25u; /* SCSI READ CAPACITY(10) */
+
     uint8_t cap[8];
-    if (usb_bulk_in(cap, 8u) < 8)
-        return 0u;
-    uint8_t csw[13];
-    if (usb_bulk_in(csw, 13u) < 13)
-        return 0u;
-    if (csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S' || csw[12] != 0u)
-        return 0u;
+    int cap_ok = 0;
+    int cap_tries = verbose ? 3 : 2;
+    for (int attempt = 0; attempt < cap_tries; ++attempt) {
+        int st = usb_msc_bot(rcap, 10u, 1u, cap, 8u);
+        if (st == 0) {
+            cap_ok = 1;
+            break;
+        }
+        if (st == 1) {
+            (void)usb_msc_request_sense(sense);
+            if (verbose)
+                delay_us(20000u);
+            continue;
+        }
+        break;
+    }
+    if (!cap_ok) {
+        if (verbose) {
+            uart_puts("[USB] MSC IF=");
+            uart_puthex8(g_msc_cur_if);
+            uart_puts(" not ready\n");
+        }
+        return;
+    }
+
     uint32_t last_lba = ((uint32_t)cap[0] << 24) | ((uint32_t)cap[1] << 16)
                       | ((uint32_t)cap[2] << 8)  | (uint32_t)cap[3];
-    return (last_lba == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (last_lba + 1u);
+    uint32_t blksz = ((uint32_t)cap[4] << 24) | ((uint32_t)cap[5] << 16)
+                   | ((uint32_t)cap[6] << 8)  | (uint32_t)cap[7];
+    uint32_t sectors = (last_lba == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (last_lba + 1u);
+
+    uart_puts("[USB] MSC IF=");
+    uart_puthex8(g_msc_cur_if);
+    uart_puts(" sec=");
+    uart_puthex(sectors);
+    uart_puts(" blk=");
+    uart_puthex(blksz);
+    uart_puts("\n");
+
+    if (sectors > 0u && blksz == 512u) {
+        g_msc_sectors   = sectors;
+        g_pn.usb_msc_ok = 1u;
+        (void)fat_automount(usb_msc_read_sector, "USB");
+        if (!verbose)
+            kvm_osd_redraw();
+    }
+}
+
+static void usb_msc_try_bind(const usb_msc_cand_t *c, uint8_t verbose)
+{
+    g_msc_addr      = c->addr;
+    g_msc_cur_if    = c->if_num;
+    g_msc_ep_in     = c->ep_in;
+    g_msc_ep_out    = c->ep_out;
+    g_msc_ep0_mps   = c->ep0_mps;
+    g_msc_mps       = c->mps;
+    g_msc_use_split = c->use_split;
+    g_msc_port      = c->port;
+    g_msc_dt_in     = 0u;
+    g_msc_dt_out    = 0u;
+    usb_msc_ready_init(verbose);
 }
 
 uint32_t usb_msc_get_sectors(void)
@@ -572,9 +786,9 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
     uart_puts("\n");
 
     uint8_t  cur_if   = 0u, cur_cls = 0u, cur_sub = 0u, cur_proto = 0u;
-    uint8_t  msc_in   = 0u, msc_out = 0u;
-    uint16_t msc_mps  = 64u;
+    int      cur_msc_idx = -1;
     uint16_t off      = 0u;
+    uint8_t  cand_start = g_msc_cand_cnt;
 
     while ((uint16_t)(off + 2u) <= (uint16_t)got) {
         uint8_t dlen  = cfg[off];
@@ -596,6 +810,19 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
             uart_puts(" p=");
             uart_puthex8(cur_proto);
             uart_puts("\n");
+            if (cur_cls == 0x08u && g_msc_cand_cnt < 4u) {
+                cur_msc_idx = (int)g_msc_cand_cnt++;
+                g_msc_cands[cur_msc_idx].addr      = addr;
+                g_msc_cands[cur_msc_idx].if_num    = cur_if;
+                g_msc_cands[cur_msc_idx].ep_in     = 0u;
+                g_msc_cands[cur_msc_idx].ep_out    = 0u;
+                g_msc_cands[cur_msc_idx].ep0_mps   = ep0_mps;
+                g_msc_cands[cur_msc_idx].use_split = use_split;
+                g_msc_cands[cur_msc_idx].port      = port;
+                g_msc_cands[cur_msc_idx].mps       = 64u;
+            } else {
+                cur_msc_idx = -1;
+            }
         } else if (dtype == 0x05u && dlen >= 7u) {
             uint8_t  ep_addr = cfg[off + 2u];
             uint8_t  ep_attr = cfg[off + 3u] & 3u;
@@ -639,12 +866,19 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
                     g_pn.usb_mouse_ok = 1u;
                 }
             } else if (cur_cls == 0x08u && ep_attr == 2u) {
-                if ((ep_addr & 0x80u) != 0u && msc_in == 0u) {
-                    msc_in = ep_addr & 0x0Fu;
-                    if (ep_mps >= 64u && ep_mps <= 512u)
-                        msc_mps = ep_mps;
-                } else if ((ep_addr & 0x80u) == 0u && msc_out == 0u) {
-                    msc_out = ep_addr & 0x0Fu;
+                uart_puts("[USB]   MSC EP=");
+                uart_puthex8(ep_addr);
+                uart_puts(" mps=");
+                uart_puthex((uint32_t)ep_mps);
+                uart_puts("\n");
+                if (cur_msc_idx >= 0) {
+                    if ((ep_addr & 0x80u) != 0u && g_msc_cands[cur_msc_idx].ep_in == 0u) {
+                        g_msc_cands[cur_msc_idx].ep_in = ep_addr & 0x0Fu;
+                        if (ep_mps >= 64u && ep_mps <= 512u)
+                            g_msc_cands[cur_msc_idx].mps = ep_mps;
+                    } else if ((ep_addr & 0x80u) == 0u && g_msc_cands[cur_msc_idx].ep_out == 0u) {
+                        g_msc_cands[cur_msc_idx].ep_out = ep_addr & 0x0Fu;
+                    }
                 }
             }
         }
@@ -655,23 +889,12 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
     uart_puthex(((uint32_t)vid << 16) | pid);
     if (g_kbd.valid && g_kbd.addr == addr)     uart_puts(" Kbd");
     if (g_mouse.valid && g_mouse.addr == addr) uart_puts(" Mouse");
+    if (g_msc_cand_cnt > cand_start)           uart_puts(" MSC");
+    uart_puts("\n");
 
-    if (msc_in != 0u && msc_out != 0u && !g_pn.usb_msc_ok) {
-        g_msc_addr      = addr;
-        g_msc_ep_in     = msc_in;
-        g_msc_ep_out    = msc_out;
-        g_msc_mps       = msc_mps;
-        g_msc_use_split = use_split;
-        g_msc_port      = port;
-        g_msc_dt_in     = 0u;
-        g_msc_dt_out    = 0u;
-        g_pn.usb_msc_ok = 1u;
-        g_msc_sectors   = usb_msc_read_capacity();
-        uart_puts(" MSC");
-        uart_puts("\n");
-        (void)fat_automount(usb_msc_read_sector, "USB");
-    } else {
-        uart_puts("\n");
+    for (uint8_t i = cand_start; i < g_msc_cand_cnt && !g_pn.usb_msc_ok; ++i) {
+        if (g_msc_cands[i].ep_in != 0u && g_msc_cands[i].ep_out != 0u)
+            usb_msc_try_bind(&g_msc_cands[i], 1u);
     }
 }
 
@@ -771,12 +994,15 @@ static int usb_enum_root(uint8_t is_ls)
 
 void usb_host_init_and_scan(void)
 {
+    blk_detach_dev_writeback(1u);
     g_root_hs         = 0u;
     g_hub_addr        = 0u;
     g_msc_addr        = 0u;
     g_msc_sectors     = 0u;
+    g_msc_cand_cnt    = 0u;
     g_kbd.valid       = 0u;
     g_mouse.valid     = 0u;
+    g_hid_err_cnt     = 0u;
     g_prev_mod        = 0u;
     g_prev_mouse_btn  = 0u;
     for (int i = 0; i < 6; ++i)
@@ -859,7 +1085,9 @@ void usb_host_init_and_scan(void)
             delay_us(15000u);
             g_root_hs = 1u;
             uart_puts("[USB] Root HS (480M) attach\n");
-            if (usb_enum_root(0u) != 0) {
+            if (usb_enum_root(0u) == 0) {
+                (void)ulpi_phy_rd(0x14u); /* Clear any stale disconnect latch */
+            } else {
                 uart_puts("[USB] HS enum failed, trying FS (12M)\n");
                 USB_CTRL = 0x01u;                /* Clear sof_en, hs_mode, u_hs_auto */
                 (void)ulpi_phy_wr(0x04u, 0x50u); /* True SE0 USB reset (XcvrSelect=00, TermSelect=0, OpMode=10) */
@@ -911,8 +1139,10 @@ static int usb_int_in(usb_hid_dev_t *dev, uint8_t *buf, uint16_t max_len)
 
     ulpi_set_ls_pre(0u);
     uint8_t p = stat_pid(st);
-    if (p != PID_DATA0 && p != PID_DATA1)
+    if (p == PID_NAK)
         return 0;
+    if (p != PID_DATA0 && p != PID_DATA1)
+        return -1;
 
     dev->dt ^= 1u;
     uint16_t n = stat_rxlen();
@@ -927,13 +1157,23 @@ void usb_host_poll(void)
 {
     uint32_t now = SYS_TIME_LO;
 
-    /* Hotplug / detach monitor (500 ms) */
-    if ((uint32_t)(now - g_last_hp_us) >= 500000u) {
+    /* Hotplug / detach monitor (100 ms) */
+    if ((uint32_t)(now - g_last_hp_us) >= 100000u) {
         g_last_hp_us = now;
         if (g_pn.usb_ready) {
-            uint8_t detached;
-            if (g_root_hs) {
-                detached = (((USB_PHY >> 12) & 3u) == 2u) ? 1u : 0u; /* RXCMD.RxEvent == HostDisconnect */
+            uint8_t detached = 0u;
+            if (g_hid_err_cnt >= 12u) {
+                detached = 1u;
+            } else if (g_root_hs) {
+                if (((USB_PHY >> 12) & 3u) == 2u) {
+                    detached = 1u; /* RXCMD.RxEvent == HostDisconnect */
+                } else {
+                    int st13 = ulpi_phy_rd(0x13u);
+                    int lt14 = ulpi_phy_rd(0x14u);
+                    if ((st13 >= 0 && (st13 & 0x01) != 0) ||
+                        (lt14 >= 0 && (lt14 & 0x01) != 0))
+                        detached = 1u;
+                }
             } else {
                 detached = (ulpi_read_linestate(0) == 0u) ? 1u : 0u;
             }
@@ -945,7 +1185,9 @@ void usb_host_poll(void)
                 g_pn.usb_mouse_ok = 0u;
                 g_pn.usb_msc_ok   = 0u;
                 g_msc_sectors     = 0u;
+                g_msc_cand_cnt    = 0u;
                 g_root_hs         = 0u;
+                g_hid_err_cnt     = 0u;
                 g_kbd.valid       = 0u;
                 g_mouse.valid     = 0u;
                 USB_CTRL = 0x01u;
@@ -962,13 +1204,30 @@ void usb_host_poll(void)
         }
     }
 
+    /* Background virtual media-insert check (2 s) */
+    if (g_pn.usb_ready && !g_pn.usb_msc_ok && g_msc_cand_cnt > 0u) {
+        if ((uint32_t)(now - g_last_msc_us) >= 2000000u) {
+            g_last_msc_us = now;
+            for (uint8_t i = 0u; i < g_msc_cand_cnt && !g_pn.usb_msc_ok; ++i) {
+                if (g_msc_cands[i].ep_in != 0u && g_msc_cands[i].ep_out != 0u)
+                    usb_msc_try_bind(&g_msc_cands[i], 0u);
+            }
+        }
+    }
+
     if ((uint32_t)(now - g_last_hid_us) < 8000u)
         return;
     g_last_hid_us = now;
 
     if (g_kbd.valid) {
         uint8_t rep[8];
-        if (usb_int_in(&g_kbd, rep, 8u) >= 8) {
+        int r = usb_int_in(&g_kbd, rep, 8u);
+        if (r >= 0) {
+            g_hid_err_cnt = 0u;
+        } else if (g_hid_err_cnt < 255u) {
+            ++g_hid_err_cnt;
+        }
+        if (r >= 8) {
             static const uint8_t mod_xt[8] = {
                 0x1Du, 0x2Au, 0x38u, 0x00u, 0x1Du, 0x36u, 0x38u, 0x00u
             };
@@ -1017,7 +1276,15 @@ void usb_host_poll(void)
 
     if (g_mouse.valid) {
         uint8_t rep[8];
-        if (usb_int_in(&g_mouse, rep, 8u) >= 3) {
+        int mr = usb_int_in(&g_mouse, rep, 8u);
+        if (!g_kbd.valid) {
+            if (mr >= 0) {
+                g_hid_err_cnt = 0u;
+            } else if (g_hid_err_cnt < 255u) {
+                ++g_hid_err_cnt;
+            }
+        }
+        if (mr >= 3) {
             uint8_t btn = rep[0] & 0x07u;
             uint8_t dx  = rep[1];
             uint8_t dy  = rep[2];
