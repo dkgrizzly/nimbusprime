@@ -60,7 +60,8 @@ enum {
     OSD_PAGE_FM_DEST,
     OSD_PAGE_FORMAT,
     OSD_PAGE_TEXT_INPUT,
-    OSD_PAGE_CONFIRM
+    OSD_PAGE_CONFIRM,
+    OSD_PAGE_NEW_IMG
 };
 
 /* Browse target */
@@ -78,7 +79,8 @@ enum {
     TXT_RENAME,
     TXT_SAVE_A,
     TXT_SAVE_B,
-    TXT_FMT_LABEL
+    TXT_FMT_LABEL,
+    TXT_NEW_IMG
 };
 
 /* Confirm modal purposes */
@@ -129,6 +131,30 @@ static uint8_t      g_dst_depth     = 0u;
 static fat_dirent_t g_dst_ents[BROWSE_MAX_ENTRIES];
 static uint16_t     g_dst_count     = 0u;
 static uint8_t      g_dst_ok        = 0u;
+
+/* New blank disk image modal state */
+static fat_dev_t    g_new_img_dev      = FAT_DEV_SD;
+static uint32_t     g_new_img_dir      = 0u;
+static uint8_t      g_new_img_ret_page = OSD_PAGE_FM;
+static uint8_t      g_new_img_preset   = 0u;
+static char         g_new_img_path[64];
+
+typedef struct {
+    const char *label;
+    const char *def_name;
+    uint32_t    sectors;
+    uint8_t     img_type;
+} new_img_preset_t;
+
+static const new_img_preset_t k_new_img_presets[7] = {
+    { "Blank Floppy 720 KB (FAT12 Formatted)", "New Floppy 720K.img",  1440u,   FAT_IMG_FLOPPY_720K },
+    { "Blank Floppy 720 KB (Unformatted Raw)", "Raw Floppy 720K.img",  1440u,   FAT_IMG_RAW },
+    { "Blank SASI HD 10 MB (FAT16 Formatted)", "New SASI 10MB.img",    20480u,  FAT_IMG_SASI_FAT16 },
+    { "Blank SASI HD 20 MB (FAT16 Formatted)", "New SASI 20MB.img",    40960u,  FAT_IMG_SASI_FAT16 },
+    { "Blank SASI HD 32 MB (FAT16 Formatted)", "New SASI 32MB.img",    65536u,  FAT_IMG_SASI_FAT16 },
+    { "Blank SASI HD 64 MB (FAT16 Formatted)", "New SASI 64MB.img",    131072u, FAT_IMG_SASI_FAT16 },
+    { "Blank SASI HD 20 MB (Unformatted Raw)", "Raw SASI 20MB.img",    40960u,  FAT_IMG_RAW }
+};
 
 /* Format & Modal State */
 static fat_dev_t    g_fmt_dev       = FAT_DEV_SD;
@@ -548,7 +574,7 @@ static void browse_open(uint8_t target, uint8_t fm_mode)
 
 static uint16_t browse_total_items(void)
 {
-    uint16_t hdr = g_browse_fm ? 3u : 2u; /* Switch, Rescan, [New Folder if FM] */
+    uint16_t hdr = g_browse_fm ? 4u : 2u; /* Switch, Rescan, [New Folder, New Disk Image if FM] */
     return (uint16_t)(hdr + (g_dir_depth > 0u ? 1u : 0u) + g_dir_count);
 }
 
@@ -698,7 +724,7 @@ static void render_page_disks(void)
                     "Write-back cache flushes lazily after 1.5s idle",
                     "UP/DN:Move  ENTER:Select  ESC:Back");
 
-    char lines[14][68];
+    char lines[15][68];
     uint32_t p;
 
     p = app_str(lines[0], 0u, 68u, "Drive A Mount : ");
@@ -729,8 +755,9 @@ static void render_page_disks(void)
     p = app_str(lines[13], 0u, 68u, "Sync / Flush All Dirty Disks Now (");
     p = app_u32(lines[13], p, 68u, tot_d);
     (void)app_str(lines[13], p, 68u, " dirty)");
+    (void)app_str(lines[14], 0u, 68u, "Create New Blank Disk Image (SD/USB)...");
 
-    for (uint32_t i = 0u; i < 14u; ++i)
+    for (uint32_t i = 0u; i < 15u; ++i)
         osd_draw_item(ROW_BODY + i, (g_osd_cursor == i), lines[i]);
 }
 
@@ -755,7 +782,7 @@ static void render_page_browse(void)
                     g_browse_fm ? "ENTER:Open/Act  RT/SPC:DirAct  TAB:SD/USB  ESC:Back"
                                 : "UP/DN:Move  ENTER:Open/Mount  TAB:SD/USB  ESC:Back");
 
-    uint16_t hdr = g_browse_fm ? 3u : 2u;
+    uint16_t hdr = g_browse_fm ? 4u : 2u;
     uint16_t tot = browse_total_items();
     if (g_osd_cursor < g_osd_scroll)
         g_osd_scroll = g_osd_cursor;
@@ -774,6 +801,8 @@ static void render_page_browse(void)
             (void)app_str(row, 0u, sizeof(row), "[Rescan Media]");
         } else if (g_browse_fm && idx == 2u) {
             (void)app_str(row, 0u, sizeof(row), "[New Folder...]");
+        } else if (g_browse_fm && idx == 3u) {
+            (void)app_str(row, 0u, sizeof(row), "[New Disk Image...]");
         } else if (g_dir_depth > 0u && idx == hdr) {
             (void)app_str(row, 0u, sizeof(row), "[..] Parent Directory");
         } else {
@@ -889,6 +918,27 @@ static void render_page_fm_dest(void)
         }
         osd_draw_item(ROW_BODY + r, (g_osd_cursor == idx), row);
     }
+}
+
+static void render_page_new_img(void)
+{
+    char sub[72];
+    uint32_t p = app_str(sub, 0u, sizeof(sub), g_new_img_dev == FAT_DEV_SD ? "DEST: MicroSD " : "DEST: USB MSC ");
+    (void)app_str_trunc(sub, p, sizeof(sub), g_new_img_path[0] ? g_new_img_path : "/", 48u);
+    osd_draw_chrome("Create New Blank Disk Image",
+                    sub,
+                    "UP/DN:Move  ENTER:Select  TAB:SD/USB  ESC:Back");
+
+    char dev_row[68];
+    uint32_t q = app_str(dev_row, 0u, sizeof(dev_row), "[Target Device] Currently: ");
+    (void)app_str(dev_row, q, sizeof(dev_row), g_new_img_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
+    osd_draw_item(ROW_BODY + 0u, (g_osd_cursor == 0u), dev_row);
+
+    for (uint32_t i = 0u; i < 7u; ++i)
+        osd_draw_item(ROW_BODY + 2u + i, (g_osd_cursor == i + 1u), k_new_img_presets[i].label);
+
+    osd_puts_clip(ROW_BODY + 11u, WIN_INNER_COL, WIN_COL + WIN_W - 1u,
+                  "Note: Large SASI images (20-64 MB) take longer to write.", ATTR_DIM);
 }
 
 static void render_page_format(void)
@@ -1206,6 +1256,7 @@ void kvm_osd_redraw(void)
         case OSD_PAGE_FM_ACTION:  render_page_fm_action();  break;
         case OSD_PAGE_FM_DEST:    render_page_fm_dest();    break;
         case OSD_PAGE_FORMAT:     render_page_format();     break;
+        case OSD_PAGE_NEW_IMG:    render_page_new_img();    break;
         case OSD_PAGE_TEXT_INPUT: render_page_text_input(); break;
         case OSD_PAGE_CONFIRM:    render_page_confirm();    break;
         case OSD_PAGE_AUDIO:      render_page_audio();      break;
@@ -1254,6 +1305,9 @@ static void osd_go_back(void)
     } else if (g_osd_page == OSD_PAGE_FM_ACTION || g_osd_page == OSD_PAGE_FM_DEST) {
         g_osd_page = OSD_PAGE_FM;
         g_osd_cursor = 0u; g_osd_scroll = 0u;
+    } else if (g_osd_page == OSD_PAGE_NEW_IMG) {
+        g_osd_page = g_new_img_ret_page;
+        g_osd_cursor = 0u; g_osd_scroll = 0u;
     } else if (g_osd_page == OSD_PAGE_TEXT_INPUT) {
         g_osd_page = g_txt_ret_page;
         g_osd_cursor = 0u;
@@ -1270,12 +1324,13 @@ static uint8_t page_item_count(void)
 {
     switch (g_osd_page) {
         case OSD_PAGE_MAIN:      return 10u;
-        case OSD_PAGE_DISKS:     return 14u;
+        case OSD_PAGE_DISKS:     return 15u;
         case OSD_PAGE_BROWSE:
         case OSD_PAGE_FM:        return (uint8_t)browse_total_items();
         case OSD_PAGE_FM_ACTION: return (g_act_ent.attr & 0x10u) ? 3u : 8u;
         case OSD_PAGE_FM_DEST:   return (uint8_t)dst_total_items();
         case OSD_PAGE_FORMAT:    return 6u;
+        case OSD_PAGE_NEW_IMG:   return 8u;
         case OSD_PAGE_CONFIRM:   return 2u;
         case OSD_PAGE_AUDIO:     return 3u;
         case OSD_PAGE_SETTINGS:  return 7u;
@@ -1327,6 +1382,23 @@ static void osd_submit_text(void)
         p = app_str(l2, p, sizeof(l2), g_fmt_label[0] ? g_fmt_label : "(NONE)");
         (void)app_str(l2, p, sizeof(l2), " - ALL DATA WILL BE ERASED!");
         open_confirm(CFM_FMT_STEP1, OSD_PAGE_FORMAT, l1, l2);
+        return;
+    } else if (purpose == TXT_NEW_IMG) {
+        fat_vol_t vol;
+        if (fat_mount(&vol, g_new_img_dev) != 0) {
+            osd_set_msg("Target storage device not ready.");
+        } else {
+            const new_img_preset_t *pr = &k_new_img_presets[g_new_img_preset];
+            osd_draw_chrome("Creating Disk Image...", g_txt_buf, "Please wait...");
+            osd_commit();
+            int rc = fat_create_disk_image(&vol, g_new_img_dir, g_txt_buf,
+                                           pr->sectors, pr->img_type, osd_progress_cb, 0);
+            osd_set_msg(rc == 0 ? "Created disk image." : "Create image failed (full/bad name).");
+        }
+        if (g_new_img_ret_page == OSD_PAGE_FM)
+            browse_refresh();
+        g_osd_page = g_new_img_ret_page;
+        g_osd_cursor = 0u; g_osd_scroll = 0u;
         return;
     } else {
         g_osd_page = ret;
@@ -1423,7 +1495,7 @@ static void osd_handle_lr(int8_t dir)
         g_mon_preset = (uint8_t)(((int)g_mon_preset + dir + 5) % 5);
         g_mon_addr = k_mon_presets[g_mon_preset];
     } else if (g_osd_page == OSD_PAGE_FM && dir > 0) {
-        uint16_t hdr = 3u;
+        uint16_t hdr = 4u;
         uint16_t base = (uint16_t)(hdr + (g_dir_depth > 0u ? 1u : 0u));
         if (g_osd_cursor >= base && (uint16_t)(g_osd_cursor - base) < g_dir_count) {
             g_act_ent     = g_dir_ents[g_osd_cursor - base];
@@ -1482,10 +1554,19 @@ static void osd_handle_enter(void)
                 blk_flush_all();
                 osd_set_msg("All dirty disks flushed.");
                 break;
+            case 14u:
+                g_new_img_dev      = g_pn.sd_ok ? FAT_DEV_SD : FAT_DEV_USB;
+                g_new_img_dir      = 0u;
+                g_new_img_ret_page = OSD_PAGE_DISKS;
+                str_cp(g_new_img_path, "/", sizeof(g_new_img_path));
+                g_osd_page   = OSD_PAGE_NEW_IMG;
+                g_osd_cursor = 1u;
+                g_osd_scroll = 0u;
+                break;
             default: break;
         }
     } else if (g_osd_page == OSD_PAGE_BROWSE || g_osd_page == OSD_PAGE_FM) {
-        uint16_t hdr = g_browse_fm ? 3u : 2u;
+        uint16_t hdr = g_browse_fm ? 4u : 2u;
         if (g_osd_cursor == 0u) {
             g_browse_dev = (g_browse_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
             g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", FAT_MAX_NAME);
@@ -1498,6 +1579,17 @@ static void osd_handle_enter(void)
         } else if (g_browse_fm && g_osd_cursor == 2u) {
             if (!g_browse_ok) osd_set_msg("No mounted FAT volume.");
             else open_text_input(TXT_MKDIR, OSD_PAGE_FM, "New Folder", "Folder name (max 48 chars):", "", 48u);
+        } else if (g_browse_fm && g_osd_cursor == 3u) {
+            if (!g_browse_ok) osd_set_msg("No mounted FAT volume.");
+            else {
+                g_new_img_dev      = g_browse_dev;
+                g_new_img_dir      = g_dir_stack[g_dir_depth];
+                g_new_img_ret_page = OSD_PAGE_FM;
+                build_path_tail(g_new_img_path, sizeof(g_new_img_path), "", g_dir_names, g_dir_depth, 48u);
+                g_osd_page   = OSD_PAGE_NEW_IMG;
+                g_osd_cursor = 1u;
+                g_osd_scroll = 0u;
+            }
         } else if (g_dir_depth > 0u && g_osd_cursor == hdr) {
             --g_dir_depth; g_osd_cursor = 0u; g_osd_scroll = 0u;
             browse_refresh();
@@ -1592,6 +1684,22 @@ static void osd_handle_enter(void)
                     }
                     ++seen;
                 }
+            }
+        }
+    } else if (g_osd_page == OSD_PAGE_NEW_IMG) {
+        if (g_osd_cursor == 0u) {
+            g_new_img_dev = (g_new_img_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
+            g_new_img_dir = 0u;
+            str_cp(g_new_img_path, "/", sizeof(g_new_img_path));
+        } else if (g_osd_cursor >= 1u && g_osd_cursor <= 7u) {
+            fat_vol_t tmp;
+            if (fat_mount(&tmp, g_new_img_dev) != 0) {
+                osd_set_msg("Selected storage device not ready.");
+            } else {
+                g_new_img_preset = (uint8_t)(g_osd_cursor - 1u);
+                open_text_input(TXT_NEW_IMG, OSD_PAGE_NEW_IMG, "New Disk Image",
+                                "Filename (max 48 chars):",
+                                k_new_img_presets[g_new_img_preset].def_name, 48u);
             }
         }
     } else if (g_osd_page == OSD_PAGE_FORMAT) {
@@ -1901,6 +2009,10 @@ uint8_t kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod)
                     g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", FAT_MAX_NAME);
                     g_osd_cursor = 0u; g_osd_scroll = 0u;
                     browse_refresh();
+                } else if (g_osd_page == OSD_PAGE_NEW_IMG) {
+                    g_new_img_dev = (g_new_img_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
+                    g_new_img_dir = 0u;
+                    str_cp(g_new_img_path, "/", sizeof(g_new_img_path));
                 }
                 break;
             case 0x10u: kvm_osd_exec_cmd('m'); return 1u;

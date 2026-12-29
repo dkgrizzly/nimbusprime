@@ -14,6 +14,21 @@
 static uint8_t *g_sd_buf  = NULL;
 static uint8_t *g_usb_buf = NULL;
 static uint32_t g_prog_calls = 0u;
+static const fat_vol_t *g_img_vol = NULL;
+static uint32_t g_img_clus = 0u;
+static uint32_t g_img_secs = 0u;
+
+static int img_rd(uint32_t lba, uint8_t *dst)
+{
+    if (!g_img_vol || lba >= g_img_secs) return -1;
+    return fat_file_read_range(g_img_vol, g_img_clus, g_img_secs * 512u, lba * 512u, dst, 512u);
+}
+static int img_wr(uint32_t lba, const uint8_t *src)
+{
+    if (!g_img_vol || lba >= g_img_secs) return -1;
+    return fat_file_write_range(g_img_vol, g_img_clus, g_img_secs * 512u, lba * 512u, src, 512u);
+}
+static uint32_t img_secs(void) { return g_img_secs; }
 
 static int sd_rd(uint32_t lba, uint8_t *dst)
 {
@@ -233,10 +248,54 @@ int main(void)
     assert(fat_delete(&sd, 0u, lfn_dir) == 0);
     assert(fat_find_entry(&sd, 0u, lfn_dir, NULL, NULL, NULL) != 0);
 
+    /* 10. Create blank floppy (FAT12 + raw) & SASI HD (10 MB FAT16) images */
+    uint32_t flp_clus = 0u, raw_clus = 0u, sasi_clus = 0u;
+    g_prog_calls = 0u;
+    assert(fat_create_disk_image(&sd, 0u, "New Blank Floppy 720K.img", 1440u,
+                                 FAT_IMG_FLOPPY_720K, on_prog, &flp_clus) == 0);
+    assert(g_prog_calls > 0u);
+    fat_dirent_t fi;
+    assert(fat_find_entry(&sd, 0u, "New Blank Floppy 720K.img", &fi, NULL, NULL) == 0);
+    assert(fi.size == 737280u);
+    uint8_t s0[512];
+    assert(fat_file_read_range(&sd, flp_clus, fi.size, 0u, s0, 512u) == 0);
+    assert(s0[21] == 0xF9u && s0[510] == 0x55u && s0[511] == 0xAAu);
+    assert((s0[19] | (s0[20] << 8)) == 1440);
+    assert(fat_file_read_range(&sd, flp_clus, fi.size, 512u, s0, 512u) == 0);
+    assert(s0[0] == 0xF9u && s0[1] == 0xFFu && s0[2] == 0xFFu);
+    assert(fat_file_read_range(&sd, flp_clus, fi.size, 4u * 512u, s0, 512u) == 0);
+    assert(s0[0] == 0xF9u && s0[1] == 0xFFu && s0[2] == 0xFFu);
+    assert(fat_file_read_range(&sd, flp_clus, fi.size, 14u * 512u, s0, 512u) == 0);
+    for (int i = 0; i < 512; ++i) assert(s0[i] == 0u);
+
+    assert(fat_create_disk_image(&sd, 0u, "Raw Blank Floppy.img", 1440u,
+                                 FAT_IMG_RAW, NULL, &raw_clus) == 0);
+    assert(fat_find_entry(&sd, 0u, "Raw Blank Floppy.img", &fi, NULL, NULL) == 0);
+    assert(fi.size == 737280u);
+    assert(fat_file_read_range(&sd, raw_clus, fi.size, 0u, s0, 512u) == 0);
+    for (int i = 0; i < 512; ++i) assert(s0[i] == 0u);
+
+    g_prog_calls = 0u;
+    assert(fat_create_disk_image(&usb, 0u, "New SASI 10MB HD.img", 20480u,
+                                 FAT_IMG_SASI_FAT16, on_prog, &sasi_clus) == 0);
+    assert(g_prog_calls > 0u);
+    assert(fat_find_entry(&usb, 0u, "New SASI 10MB HD.img", &fi, NULL, NULL) == 0);
+    assert(fi.size == 20480u * 512u);
+
+    /* Recursively mount the created 10 MB SASI FAT16 image file */
+    g_img_vol  = &usb;
+    g_img_clus = sasi_clus;
+    g_img_secs = 20480u;
+    fat_blkdev_t img_io = { img_rd, img_wr, img_secs };
+    fat_vol_t sasi_vol;
+    assert(fat_mount_dev(&sasi_vol, FAT_DEV_USB, &img_io) == 0);
+    assert(sasi_vol.is_fat32 == 0u);
+    assert(sasi_vol.total_clus >= 4085u && sasi_vol.total_clus <= 65524u);
+
     free(pat);
     free(chk);
     free(g_sd_buf);
     free(g_usb_buf);
-    printf("PASS: test_fat_fs (FAT16/FAT32 format, LFN/SFN, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
+    printf("PASS: test_fat_fs (FAT16/FAT32 format, LFN/SFN, blank floppy/SASI images, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
     return 0;
 }

@@ -1189,6 +1189,154 @@ int fat_copy_file(const fat_vol_t *src_vol, const fat_dirent_t *src_ent,
     return 0;
 }
 
+int fat_create_disk_image(fat_vol_t *vol, uint32_t dir_clus, const char *name,
+                          uint32_t total_secs, uint8_t img_type,
+                          fat_progress_fn prog, uint32_t *first_clus_out)
+{
+    if (!vol || !vol->valid || total_secs == 0u || total_secs > 131072u || !fat_valid_lfn(name))
+        return -1;
+    if (img_type == FAT_IMG_FLOPPY_720K && total_secs != 1440u)
+        return -1;
+    if (img_type == FAT_IMG_SASI_FAT16 && total_secs < 4096u)
+        return -1;
+
+    uint32_t first_clus = 0u;
+    if (fat_create_or_replace_file(vol, dir_clus, name, total_secs * 512u, &first_clus) != 0)
+        return -1;
+
+    uint32_t spc = 4u, spf = 0u, part_secs = 0u;
+    if (img_type == FAT_IMG_SASI_FAT16) {
+        part_secs = total_secs - 1u;
+        uint32_t root_secs = 32u;
+        for (uint32_t try_spc = 4u; try_spc <= 64u; try_spc <<= 1) {
+            uint32_t data_est = (part_secs > 1u + root_secs) ? (part_secs - 1u - root_secs) : 0u;
+            uint32_t try_clus = data_est / try_spc;
+            if (try_clus <= 65500u) {
+                spc = try_spc;
+                spf = ((try_clus + 2u) * 2u + 511u) >> 9;
+                uint32_t meta = 1u + 2u * spf + root_secs;
+                uint32_t real_clus = (part_secs > meta) ? ((part_secs - meta) / spc) : 0u;
+                spf = ((real_clus + 2u) * 2u + 511u) >> 9;
+                if (real_clus <= 65500u)
+                    break;
+            }
+        }
+        if (spf == 0u)
+            return -1;
+    }
+
+    uint8_t zero_sec[512];
+    uint8_t sec[512];
+    fat_zero(zero_sec, 512u);
+
+    uint32_t c = first_clus;
+    uint32_t eoc = fat_eoc_min(vol);
+    uint32_t in_clus_sec = 0u;
+    uint32_t clus_lba = fat_clus_to_lba(vol, c);
+
+    for (uint32_t s = 0u; s < total_secs; ++s) {
+        if (c < 2u || c >= eoc)
+            return -1;
+
+        const uint8_t *src = zero_sec;
+        if (img_type == FAT_IMG_FLOPPY_720K) {
+            if (s == 0u) {
+                fat_zero(sec, 512u);
+                sec[0] = 0xEBu; sec[1] = 0x3Cu; sec[2] = 0x90u;
+                static const uint8_t oem[8] = {'N','I','M','B','U','S','P','R'};
+                fat_copy(sec + 3u, oem, 8u);
+                fat_wr16(sec + 11u, 512u);
+                sec[13] = 2u;
+                fat_wr16(sec + 14u, 1u);
+                sec[16] = 2u;
+                fat_wr16(sec + 17u, 112u);
+                fat_wr16(sec + 19u, 1440u);
+                sec[21] = 0xF9u;
+                fat_wr16(sec + 22u, 3u);
+                fat_wr16(sec + 24u, 9u);
+                fat_wr16(sec + 26u, 2u);
+                sec[38] = 0x29u;
+                fat_wr32(sec + 39u, 0x20260720u);
+                static const uint8_t lbl[11] = {'B','L','A','N','K','7','2','0',' ',' ',' '};
+                fat_copy(sec + 43u, lbl, 11u);
+                static const uint8_t fst[8] = {'F','A','T','1','2',' ',' ',' '};
+                fat_copy(sec + 54u, fst, 8u);
+                sec[510] = 0x55u;
+                sec[511] = 0xAAu;
+                src = sec;
+            } else if (s == 1u || s == 4u) {
+                fat_zero(sec, 512u);
+                sec[0] = 0xF9u; sec[1] = 0xFFu; sec[2] = 0xFFu;
+                src = sec;
+            }
+        } else if (img_type == FAT_IMG_SASI_FAT16) {
+            if (s == 0u) {
+                fat_zero(sec, 512u);
+                uint8_t *pe = sec + 0x1BEu;
+                pe[0] = 0x80u;
+                pe[1] = 0u; pe[2] = 2u; pe[3] = 0u;
+                pe[4] = (part_secs > 65535u) ? 0x06u : 0x04u;
+                pe[5] = 3u; pe[6] = 17u; pe[7] = 0xFEu;
+                fat_wr32(pe + 8u, 1u);
+                fat_wr32(pe + 12u, part_secs);
+                sec[510] = 0x55u;
+                sec[511] = 0xAAu;
+                src = sec;
+            } else if (s == 1u) {
+                fat_zero(sec, 512u);
+                sec[0] = 0xEBu; sec[1] = 0x3Cu; sec[2] = 0x90u;
+                static const uint8_t oem[8] = {'N','I','M','B','U','S','P','R'};
+                fat_copy(sec + 3u, oem, 8u);
+                fat_wr16(sec + 11u, 512u);
+                sec[13] = (uint8_t)spc;
+                fat_wr16(sec + 14u, 1u);
+                sec[16] = 2u;
+                fat_wr16(sec + 17u, 512u);
+                if (part_secs <= 65535u) {
+                    fat_wr16(sec + 19u, (uint16_t)part_secs);
+                } else {
+                    fat_wr16(sec + 19u, 0u);
+                    fat_wr32(sec + 32u, part_secs);
+                }
+                sec[21] = 0xF8u;
+                fat_wr16(sec + 22u, (uint16_t)spf);
+                fat_wr16(sec + 24u, 17u);
+                fat_wr16(sec + 26u, 4u);
+                fat_wr32(sec + 28u, 1u);
+                sec[38] = 0x29u;
+                fat_wr32(sec + 39u, 0x20260720u);
+                static const uint8_t lbl[11] = {'N','I','M','B','U','S','H','D',' ',' ',' '};
+                fat_copy(sec + 43u, lbl, 11u);
+                static const uint8_t fst[8] = {'F','A','T','1','6',' ',' ',' '};
+                fat_copy(sec + 54u, fst, 8u);
+                sec[510] = 0x55u;
+                sec[511] = 0xAAu;
+                src = sec;
+            } else if (s == 2u || s == (2u + spf)) {
+                fat_zero(sec, 512u);
+                sec[0] = 0xF8u; sec[1] = 0xFFu; sec[2] = 0xFFu; sec[3] = 0xFFu;
+                src = sec;
+            }
+        }
+
+        if (fat_write_sec(vol, clus_lba + in_clus_sec, src) != 0)
+            return -1;
+
+        if (prog && (((s + 1u) & 63u) == 0u || (s + 1u) == total_secs))
+            prog(s + 1u, total_secs);
+
+        if (++in_clus_sec >= vol->spc && (s + 1u) < total_secs) {
+            in_clus_sec = 0u;
+            c = fat_get_entry(vol, c);
+            clus_lba = fat_clus_to_lba(vol, c);
+        }
+    }
+
+    if (first_clus_out)
+        *first_clus_out = first_clus;
+    return 0;
+}
+
 static void fat_make_label11(const char *label, uint8_t out11[11])
 {
     for (int i = 0; i < 11; ++i)

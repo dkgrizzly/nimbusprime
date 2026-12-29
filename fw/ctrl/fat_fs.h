@@ -62,9 +62,16 @@ int fat_file_read_range(const fat_vol_t *vol, uint32_t first_clus, uint32_t file
                         uint32_t byte_off, uint8_t *dst, uint32_t len);
 int fat_file_write_range(const fat_vol_t *vol, uint32_t first_clus, uint32_t file_size,
                          uint32_t byte_off, const uint8_t *src, uint32_t len);
+#define FAT_IMG_RAW          0u
+#define FAT_IMG_FLOPPY_720K  1u
+#define FAT_IMG_SASI_FAT16   2u
+
 int fat_copy_file(const fat_vol_t *src_vol, const fat_dirent_t *src_ent,
                   fat_vol_t *dst_vol, uint32_t dst_dir_clus, const char *dst_name,
                   fat_progress_fn prog);
+int fat_create_disk_image(fat_vol_t *vol, uint32_t dir_clus, const char *name,
+                          uint32_t total_secs, uint8_t img_type,
+                          fat_progress_fn prog, uint32_t *first_clus_out);
 int fat_format_volume_dev(const fat_blkdev_t *io, uint8_t use_fat32,
                           const char *label, fat_progress_fn prog);
 
