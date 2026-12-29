@@ -10,7 +10,8 @@ module nimbus_core #(
     parameter integer BIOS_IN_EXT  = 0,
     parameter integer L1_ADDR_BITS = 12,
     parameter integer CLK_DIV3     = 0, // 0 = 25 MHz, 1 = 16.667 MHz
-    parameter integer ENABLE_FPU   = 1  // 1 = 8087 ESC trap enabled, 0 = compile out 8087 hook
+    parameter integer ENABLE_FPU   = 1, // 1 = 8087 ESC trap enabled, 0 = compile out 8087 hook
+    parameter integer CLK_MHZ      = 25 // 25 or 18 (Tang Primer 20K timing-closed SoC clock)
 ) (
     input  wire        clk,             // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -106,10 +107,12 @@ module nimbus_core #(
 
     // -------------------------------------------------------------------------
     // Exact Bresenham Clock Dividers:
-    //   CLK_DIV3=0 (25.000 MHz): 8.000 MHz = +8/25, 2.000 MHz = +2/25
-    //   CLK_DIV3=1 (16.667 MHz): 8.000 MHz = +12/25, 2.000 MHz = +3/25
-    localparam [4:0] PACE_STEP = (CLK_DIV3 != 0) ? 5'd12 : 5'd8;
-    localparam [4:0] TMR2_STEP = (CLK_DIV3 != 0) ? 5'd3  : 5'd2;
+    //   CLK_MHZ=18 (18.000 MHz): 8.000 MHz = +8/18, 2.000 MHz = +2/18
+    //   CLK_MHZ=25, CLK_DIV3=0 : 8.000 MHz = +8/25, 2.000 MHz = +2/25
+    //   CLK_MHZ=25, CLK_DIV3=1 : 8.000 MHz = +12/25, 2.000 MHz = +3/25
+    localparam [5:0] CLK_MOD   = (CLK_MHZ == 18) ? 6'd18 : 6'd25;
+    localparam [4:0] PACE_STEP = (CLK_MHZ == 18) ? 5'd8  : ((CLK_DIV3 != 0) ? 5'd12 : 5'd8);
+    localparam [4:0] TMR2_STEP = (CLK_MHZ == 18) ? 5'd2  : ((CLK_DIV3 != 0) ? 5'd3  : 5'd2);
     reg [4:0] pace_acc;
     reg       pace_ce;
     reg [4:0] tmr2_acc;
@@ -125,16 +128,16 @@ module nimbus_core #(
             tmr2_acc      <= 5'd0;
             tmr_tick_2mhz <= 1'b0;
         end else begin
-            if (pace_next >= 6'd25) begin
-                pace_acc <= pace_next - 6'd25;
+            if (pace_next >= CLK_MOD) begin
+                pace_acc <= pace_next - CLK_MOD;
                 pace_ce  <= 1'b1;
             end else begin
                 pace_acc <= pace_next[4:0];
                 pace_ce  <= 1'b0;
             end
 
-            if (tmr2_next >= 6'd25) begin
-                tmr2_acc      <= tmr2_next - 6'd25;
+            if (tmr2_next >= CLK_MOD) begin
+                tmr2_acc      <= tmr2_next - CLK_MOD;
                 tmr_tick_2mhz <= 1'b1;
             end else begin
                 tmr2_acc      <= tmr2_next[4:0];

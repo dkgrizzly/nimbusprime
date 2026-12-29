@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* NimbusPrime Stage-1 Bootloader Linker Script (2 KB code/rodata in 8 KB boot_sram) */
+/* NimbusPrime Stage-1 Bootloader Linker Script (2 KB boot_sram) */
 
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
@@ -33,5 +33,5 @@ SECTIONS
         __bss_end = .;
     } > BOOT
 
-    __stack_top = 0x00002000;
+    __stack_top = 0x00000800;
 }

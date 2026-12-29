@@ -72,8 +72,10 @@ static uint32_t fnv1a_32(uint32_t addr, uint32_t len)
 {
     uint32_t h = 0x811C9DC5u;
     const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
-    for (uint32_t i = 0u; i < len; ++i)
-        h = (h ^ p[i]) * 0x01000193u;
+    for (uint32_t i = 0u; i < len; ++i) {
+        h ^= p[i];
+        h += (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24);
+    }
     return h;
 }
 
@@ -99,7 +101,7 @@ static void ddr3_wait_and_test(void)
 void boot_main(void)
 {
     GPIO_OUT  = (1u << 2); /* Blue LED ON */
-    UART_BAUD = 216u;      /* 25.000 MHz / 217 = 115207 baud */
+    UART_BAUD = 155u;      /* 18.000 MHz / 156 = 115385 baud */
     u_puts("\n[TP20K-BOOT] ");
 
     ddr3_wait_and_test();

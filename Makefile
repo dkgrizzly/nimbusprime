@@ -16,7 +16,7 @@ RV_SIZE        := $(RV_PREFIX)size
 RV_ARCH        := -march=rv32ic_zicsr_zifencei -mabi=ilp32
 NIMBUS_MEDIA_DIR ?=
 VIDEO_MODE     ?= 0
-ENABLE_FPU     ?= 1
+ENABLE_FPU     ?= 0
 
 BUILD_DIR      := build
 
@@ -88,6 +88,35 @@ QUICKDDR3_SRCS := \
 	rtl/third_party/quickddr3/ddr3_async_adapter.v \
 	rtl/third_party/quickddr3/quickddr3.v
 
+NIMBUSPRIME_SOC_SRCS := \
+	$(HAZARD3_SRCS) \
+	$(NIMBUS_M3_SRCS) \
+	rtl/mem/boot_sram.v \
+	rtl/mem/icache_xip.v \
+	rtl/mem/spi_master.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_2b.v \
+	rtl/net/eth_crc32_8b.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/periph/timer_irq.v \
+	rtl/periph/uart_dbg.v \
+	rtl/usb/dp_bram_256x32_cdc.v \
+	rtl/usb/ulpi_usb_host.v \
+	rtl/soc/ddr3_arbiter.v \
+	rtl/soc/nimbus_ahb_bridge.v \
+	rtl/soc/nimbusprime_soc.v
+
+TP20K_SOC_SRCS := \
+	$(NIMBUSPRIME_SOC_SRCS) \
+	$(QUICKDDR3_SRCS) \
+	rtl/soc/ddr3_toggle_cdc.v \
+	rtl/boards/tp20k/tp20k_clock_reset.v \
+	rtl/boards/tp20k/dvi_tx_gowin.v \
+	rtl/boards/tp20k/nimbusprime_tp20k_top.v
+
 BUDGET_PROBE_SRCS := \
 	$(HAZARD3_SRCS) \
 	$(NIMBUS_M3_SRCS) \
@@ -117,9 +146,9 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m5-soc test-m7-unit \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
-	boot-fw ctrl-fw bit-smoke-tp20k synth-budget-tp20k clean
+	boot-fw ctrl-fw bit-smoke-tp20k bit-tp20k synth-budget-tp20k clean
 
 help:
 	@echo "NimbusPrime targets (Tang Primer 20K Dock, GW2A-LV18PG256C8/I7):"
@@ -176,6 +205,9 @@ test-m2-ddr3: $(BUILD_DIR)
 	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_ddr3_arbiter.vvp \
 		rtl/mem/icache_xip.v rtl/soc/ddr3_arbiter.v sim/models/quickddr3_sim.v sim/tb/tb_ddr3_arbiter.v
 	$(VVP) $(BUILD_DIR)/tb_ddr3_arbiter.vvp
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_ddr3_toggle_cdc.vvp \
+		rtl/soc/ddr3_toggle_cdc.v sim/models/quickddr3_sim.v sim/tb/tb_ddr3_toggle_cdc.v
+	$(VVP) $(BUILD_DIR)/tb_ddr3_toggle_cdc.vvp
 
 boot-fw: $(BUILD_DIR) fw/boot/start.S fw/boot/boot.c fw/boot/boot.ld
 	$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
@@ -183,7 +215,7 @@ boot-fw: $(BUILD_DIR) fw/boot/start.S fw/boot/boot.c fw/boot/boot.ld
 		-T fw/boot/boot.ld fw/boot/start.S fw/boot/boot.c -lgcc -o $(BUILD_DIR)/boot.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot.elf $(BUILD_DIR)/boot.bin
 	$(RV_SIZE) $(BUILD_DIR)/boot.elf
-	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/boot.hex --words 2048 $(BUILD_DIR)/boot.bin
+	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/boot.hex --words 512 $(BUILD_DIR)/boot.bin
 
 CTRL_SRCS := \
 	fw/ctrl/start.S \
@@ -233,6 +265,12 @@ test-m4-usb: $(BUILD_DIR)
 		sim/tb/tb_usb_unifying.v
 	$(VVP) $(BUILD_DIR)/tb_usb_unifying.vvp
 
+test-m5-soc: $(BUILD_DIR) boot-fw ctrl-fw
+	$(VERILATOR) --cc --exe --build -j 4 -O3 -CFLAGS "-O3" -DSIMULATION $(VERILATOR_WARNS) $(HAZARD3_INC) \
+		--Mdir $(BUILD_DIR)/obj_m5_soc --top-module nimbusprime_sim_top \
+		$(NIMBUSPRIME_SOC_SRCS) sim/tb/nimbusprime_sim_top.v sim/verilator/tb_nimbusprime_soc.cpp
+	$(BUILD_DIR)/obj_m5_soc/Vnimbusprime_sim_top
+
 test-m7-unit: $(BUILD_DIR)
 	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m7_unit.vvp \
 		rtl/nimbus/nimbus_ibm_util.v sim/tb/tb_nimbus_m7_unit.v
@@ -268,6 +306,18 @@ bit-smoke-tp20k: $(BUILD_DIR) $(TP20K_SMOKE_SRCS) constraints/smoke_tp20k.cst co
 	GOWIN_CST=constraints/smoke_tp20k.cst \
 	GOWIN_SDC=constraints/smoke_tp20k.sdc \
 	GOWIN_DEFS="$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,)" \
+	GOWIN_MODE=all \
+	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
+
+bit-tp20k: $(BUILD_DIR) boot-fw $(TP20K_SOC_SRCS) constraints/tang_primer_20k_dock.cst constraints/nimbusprime_tp20k.sdc tools/gowin_build.tcl
+	GOWIN_TOP=nimbusprime_tp20k_top \
+	GOWIN_PROJ=nimbusprime_tp20k \
+	GOWIN_OUT_DIR=$(BUILD_DIR)/gowin_tp20k \
+	GOWIN_SRCS="$(TP20K_SOC_SRCS)" \
+	GOWIN_CST=constraints/tang_primer_20k_dock.cst \
+	GOWIN_SDC=constraints/nimbusprime_tp20k.sdc \
+	GOWIN_INC="rtl/third_party/hazard3;rtl/third_party/hazard3/arith" \
+	GOWIN_DEFS="$(if $(filter 1,$(VIDEO_MODE)),VIDEO_MODE_720P,) $(if $(filter 0,$(ENABLE_FPU)),DISABLE_FPU,)" \
 	GOWIN_MODE=all \
 	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
 

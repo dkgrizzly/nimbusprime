@@ -9,7 +9,9 @@
 
 `timescale 1ns / 1ps
 
-module nimbus_ahb_bridge (
+module nimbus_ahb_bridge #(
+    parameter integer ENABLE_FPU = 1
+) (
     input  wire        clk_50,
     input  wire        clk_25,
     input  wire        rst_n,
@@ -137,7 +139,7 @@ module nimbus_ahb_bridge (
 );
 
     assign hresp = 1'b0;
-    assign nimbus_irq = fpu_host_req || fdc_host_req || sasi_host_cdb_req || sasi_host_data_req || !chb_tx_empty;
+    assign nimbus_irq = ((ENABLE_FPU != 0) && fpu_host_req) || fdc_host_req || sasi_host_cdb_req || sasi_host_data_req || !chb_tx_empty;
 
     // -------------------------------------------------------------------------
     // clk_50 <-> clk_25 Operation Command Channel
@@ -336,7 +338,8 @@ module nimbus_ahb_bridge (
                                     op_ack_tog     <= op_req_tog;
                                 end
                                 OP_FPU_DONE: begin
-                                    fpu_host_done <= 1'b1;
+                                    if (ENABLE_FPU != 0)
+                                        fpu_host_done <= 1'b1;
                                     op_ack_tog    <= op_req_tog;
                                 end
                                 OP_MMU_INV: begin
@@ -499,11 +502,15 @@ module nimbus_ahb_bridge (
                             if (d_write) begin
                                 case (d_addr[4:2])
                                     3'h3: begin // 0x8C: FPU_ACK
-                                        op_code     <= OP_FPU_DONE;
-                                        op_sasi_brd <= 1'b0;
-                                        op_wdata    <= hwdata;
-                                        op_req_tog  <= ~op_req_tog;
-                                        ahb_st      <= AHB_WAIT;
+                                        if (ENABLE_FPU != 0) begin
+                                            op_code     <= OP_FPU_DONE;
+                                            op_sasi_brd <= 1'b0;
+                                            op_wdata    <= hwdata;
+                                            op_req_tog  <= ~op_req_tog;
+                                            ahb_st      <= AHB_WAIT;
+                                        end else begin
+                                            ahb_st <= AHB_IDLE;
+                                        end
                                     end
                                     3'h4: begin // 0x90: MMU_INV
                                         op_code     <= OP_MMU_INV;
@@ -525,15 +532,15 @@ module nimbus_ahb_bridge (
                             end else begin
                                 case (d_addr[4:2])
                                     3'h0: begin // 0x80: FPU_CMD
-                                        hrdata <= {4'd0, fpu_host_mcu80, fpu_host_has_mem, 3'd0, fpu_host_modrm, fpu_host_op};
+                                        hrdata <= (ENABLE_FPU != 0) ? {4'd0, fpu_host_mcu80, fpu_host_has_mem, 3'd0, fpu_host_modrm, fpu_host_op} : 32'd0;
                                         ahb_st <= AHB_IDLE;
                                     end
                                     3'h1: begin // 0x84: FPU_EA
-                                        hrdata <= {12'd0, fpu_host_ea};
+                                        hrdata <= (ENABLE_FPU != 0) ? {12'd0, fpu_host_ea} : 32'd0;
                                         ahb_st <= AHB_IDLE;
                                     end
                                     3'h2: begin // 0x88: FPU_CSIP
-                                        hrdata <= {fpu_host_cs, fpu_host_ip};
+                                        hrdata <= (ENABLE_FPU != 0) ? {fpu_host_cs, fpu_host_ip} : 32'd0;
                                         ahb_st <= AHB_IDLE;
                                     end
                                     3'h5, 3'h6: begin // 0x94: RTC_TIME, 0x98: RTC_DATE
@@ -623,7 +630,7 @@ module nimbus_ahb_bridge (
                                         ahb_st <= AHB_IDLE;
                                     end
                                     4'h1: begin
-                                        hrdata <= {19'd0, fpu_host_req, vid_frame_tick, dbg_halt, chb_tx_empty,
+                                        hrdata <= {19'd0, ((ENABLE_FPU != 0) && fpu_host_req), vid_frame_tick, dbg_halt, chb_tx_empty,
                                                    chb_rx_full, host_kbd_full, nvram_dirty,
                                                    sasi_host_data_req, sasi_host_cdb_req,
                                                    fdc_host_req_side, fdc_host_req_drv,

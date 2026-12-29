@@ -13,7 +13,8 @@ module nimbus_machine #(
     parameter integer MCLK_USB_12M     = 0,
     parameter integer CLK_DIV3         = 0,
     parameter integer ENABLE_FPU       = 1,
-    parameter integer AUDIO_DAC_PT8211 = 0
+    parameter integer AUDIO_DAC_PT8211 = 0,
+    parameter integer CLK_MHZ          = 25
 ) (
     input  wire        clk_cpu,          // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -216,7 +217,8 @@ module nimbus_machine #(
         .BIOS_IN_EXT  (BIOS_IN_EXT),
         .L1_ADDR_BITS (L1_ADDR_BITS),
         .CLK_DIV3     (CLK_DIV3),
-        .ENABLE_FPU   (ENABLE_FPU)
+        .ENABLE_FPU   (ENABLE_FPU),
+        .CLK_MHZ      (CLK_MHZ)
     ) u_core (
         .clk                 (clk_cpu),
         .rst_n               (rst_n),

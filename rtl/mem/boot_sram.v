@@ -37,7 +37,7 @@ module boot_sram #(
 
     localparam integer DEPTH = (1 << ADDR_BITS);
 
-    (* ram_style = "block" *) reg [31:0] mem [0:DEPTH-1];
+    (* ram_style = "block", syn_ramstyle = "no_rw_check" *) reg [31:0] mem [0:DEPTH-1];
 
     initial begin
         if (INIT_HEX != "")
@@ -140,14 +140,10 @@ module boot_sram #(
             end
 
             always @(posedge clk) begin
-                if (do_write) begin
-                    if (db_dph_wstrb[0]) mem[portb_addr][7:0]   <= db_hwdata[7:0];
-                    if (db_dph_wstrb[1]) mem[portb_addr][15:8]  <= db_hwdata[15:8];
-                    if (db_dph_wstrb[2]) mem[portb_addr][23:16] <= db_hwdata[23:16];
-                    if (db_dph_wstrb[3]) mem[portb_addr][31:24] <= db_hwdata[31:24];
-                end else begin
-                    db_rdata_raw <= mem[portb_addr];
-                end
+                if (do_write && db_dph_wstrb[0]) mem[portb_addr][7:0]   <= db_hwdata[7:0];   else db_rdata_raw[7:0]   <= mem[portb_addr][7:0];
+                if (do_write && db_dph_wstrb[1]) mem[portb_addr][15:8]  <= db_hwdata[15:8];  else db_rdata_raw[15:8]  <= mem[portb_addr][15:8];
+                if (do_write && db_dph_wstrb[2]) mem[portb_addr][23:16] <= db_hwdata[23:16]; else db_rdata_raw[23:16] <= mem[portb_addr][23:16];
+                if (do_write && db_dph_wstrb[3]) mem[portb_addr][31:24] <= db_hwdata[31:24]; else db_rdata_raw[31:24] <= mem[portb_addr][31:24];
             end
 
             assign db_hrdata    = db_rdata_raw;

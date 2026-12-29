@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // NimbusPrime — Tang Primer 20K Clock & Reset Generator (GW2A-18C)
-// Generates synchronous clk_150 + clk_25 (25.000 MHz exact) and video pix_clk / clk_tmds_5x:
+// Generates synchronous clk_150 (180 MHz) + clk_25 (18.000 MHz exact) and video pix_clk / clk_tmds_5x:
 //   VIDEO_MODE=0 : 1280x1024@60 (pix_clk = 108.000 MHz, clk_tmds_5x = 540.000 MHz)
 //   VIDEO_MODE=1 : 1280x720@60  (pix_clk =  74.250 MHz, clk_tmds_5x = 371.250 MHz)
 
@@ -75,14 +75,14 @@ module tp20k_clock_reset #(
     assign vid_lock    = 1'b1;
 `endif
 `else
-    // SoC PLL: 27 MHz / 9 * 50 * 4 = 600 MHz VCO -> CLKOUT = 150 MHz, CLKOUTD = 25 MHz exact
+    // SoC PLL: 27 MHz / 3 * 20 = 180 MHz (VCO = 720 MHz) -> CLKOUT = 180 MHz, CLKOUTD = 18.000 MHz exact
     wire soc_clkoutp_u, soc_clkoutd3_u;
     rPLL #(
         .FCLKIN         ("27"),
         .DYN_IDIV_SEL   ("false"),
-        .IDIV_SEL       (8),
+        .IDIV_SEL       (2),
         .DYN_FBDIV_SEL  ("false"),
-        .FBDIV_SEL      (49),
+        .FBDIV_SEL      (19),
         .DYN_ODIV_SEL   ("false"),
         .ODIV_SEL       (4),
         .PSDA_SEL       ("0000"),
@@ -96,7 +96,7 @@ module tp20k_clock_reset #(
         .CLKOUT_BYPASS  ("false"),
         .CLKOUTP_BYPASS ("false"),
         .CLKOUTD_BYPASS ("false"),
-        .DYN_SDIV_SEL   (6),
+        .DYN_SDIV_SEL   (10),
         .CLKOUTD_SRC    ("CLKOUT"),
         .CLKOUTD3_SRC   ("CLKOUT"),
         .DEVICE         ("GW2A-18C")

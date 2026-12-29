@@ -20,7 +20,7 @@
 
 #define SYS_ID_TP20K      0x4E502001u /* "NP\x20\x01" */
 #define SYS_STAT_MEM_DONE (1u << 1)
-#define UART_BAUD_115200  216u        /* 25.000 MHz / 217 = 115207 baud */
+#define UART_BAUD_115200  155u        /* 18.000 MHz / 156 = 115385 baud */
 
 /* GPIO + Debug UART (0x1000_1000) */
 #define GPIO_BASE         0x10001000u

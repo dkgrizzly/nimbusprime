@@ -43,6 +43,13 @@ foreach d [split $inc_dirs ";"] {
 file mkdir $out_dir
 create_project -name $proj -dir $out_dir -pn GW2A-LV18PG256C8/I7 -device_version C -force
 
+set boot_hex_src [file normalize [file join $repo_dir "build/boot.hex"]]
+if {[file exists $boot_hex_src]} {
+    set proj_build_dir [file join $out_dir $proj "build"]
+    file mkdir $proj_build_dir
+    file copy -force $boot_hex_src [file join $proj_build_dir "boot.hex"]
+}
+
 if {$vdefs ne ""} {
     set defs_file [file normalize [file join $out_dir "${proj}_defs.v"]]
     set df [open $defs_file w]
@@ -72,7 +79,7 @@ set_option -use_mspi_as_gpio 1
 set_option -use_sspi_as_gpio 1
 set_option -use_ready_as_gpio 1
 set_option -use_done_as_gpio 1
-set_option -rw_check_on_ram 1
+set_option -rw_check_on_ram 0
 set_option -bit_compress 1
 if {[llength $abs_incs] > 0} {
     set_option -include_path [join $abs_incs ";"]

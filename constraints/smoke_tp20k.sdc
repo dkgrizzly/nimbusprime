@@ -3,7 +3,7 @@
 
 create_clock -name clk_27 -period 37.037 -waveform {0 18.518} [get_ports {clk_27}]
 
-create_generated_clock -name clk_25 -source [get_ports {clk_27}] -multiply_by 25 -divide_by 27 [get_nets {u_clk_rst/clk_25}]
+create_generated_clock -name clk_25 -source [get_ports {clk_27}] -multiply_by 2 -divide_by 3 [get_nets {u_clk_rst/clk_25}]
 create_generated_clock -name clk_tmds_5x -source [get_ports {clk_27}] -multiply_by 20 -divide_by 1 [get_nets {u_clk_rst/clk_tmds_5x}]
 create_generated_clock -name pix_clk -source [get_nets {u_clk_rst/clk_tmds_5x}] -divide_by 5 [get_nets {u_clk_rst/pix_clk}]
 

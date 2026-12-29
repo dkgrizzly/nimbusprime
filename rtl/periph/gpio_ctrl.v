@@ -39,7 +39,7 @@ module gpio_ctrl #(
     input  wire        uart_rxd
 );
 
-    localparam [15:0] DEFAULT_BAUD_DIV = (CLK_MHZ >= 50) ? 16'd433 : (CLK_MHZ <= 18) ? 16'd144 : 16'd216;
+    localparam [15:0] DEFAULT_BAUD_DIV = (CLK_MHZ >= 50) ? 16'd433 : (CLK_MHZ <= 18) ? 16'd155 : 16'd216;
 
     reg [6:0]  gpio_out = 7'b000_0000;
     reg        gpio_irq_en = 1'b0;
