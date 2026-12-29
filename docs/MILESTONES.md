@@ -13,6 +13,8 @@ All milestones follow a **sim-first + Gowin EDA (`gw_sh`)** methodology on the *
 | **M4** | `USB3317` ULPI USB-OTG Host direct FS/LS + HS Hub modes (Logitech Unifying `046d:c52b` composite Boot Kbd + Mouse, plus USB 2.0 Hub + MSC) | **Complete** |
 | **M5** | Full `nimbusprime_soc.v` + `nimbusprime_tp20k_top.v` integration, Verilator full-SoC regression (`test-m5-soc`), and timing-closed GW2A-18C bitstream (`make bit-tp20k`) | **Complete** |
 | **M6** | SPI flash packager (`mk_flash_tp20k.py`), `PSDA` DDR3 write-eye calibration, UART rescue SPI flasher, live Tang Primer 20K Dock bring-up | **Complete** |
+| **M7** | Hardware audio volume/mute RTL (`NMB_CTRL[15:11]`, `pa_en`), `PNCF` v2 (`48 B`), floating `70×21` multi-page OSD, RTC/NVRAM editor, 5 Hz CPU/DDR3 monitor | **Complete** |
+| **M8** | Full R/W FAT16/FAT32 engine (`test-m8-fat`), SD `CMD24`/`CMD9` & USB `WRITE(10)`/`READ CAPACITY(10)`, `1.5 s` lazy write-back cache, File Manager, double-confirmed formatter | **Complete** |
 
 ## Live Hardware Bring-Up Summary (M6, Tang Primer 20K Dock)
 
@@ -22,17 +24,29 @@ All milestones follow a **sim-first + Gowin EDA (`gw_sh`)** methodology on the *
 - **USB3317 480 Mbps High-Speed Bring-Up (`u_pll_ulpi` + `u_wait_zero`):** Added a 1:1 `rPLL` (`u_pll_ulpi` on `T15` / `RPLL1_T_in`, `CLKOUTP` with `PSDA_SEL="1110"` = `-45°`) to put `ulpi_clk_int` on `PRIMARY` global routing (eliminating `PR1014` generic-routing skew) and refactored `u_wait_tmo` to a registered `u_wait_zero` flag (raising `ulpi_clk_pll` Fmax from `55.69 MHz` to `83.625 MHz`). Fixed HS `RXCMD.RxEvent == 2` disconnect detection, `0x50 -> 0x45` FS fallback, `512 B` config descriptor parsing, `PID_NYET` Status OUT handling, `OTG_CTRL = 0x66`, and hotplug `u_line_st` wiping. Verified live 480 Mbps High-Speed USB HID KVM enumeration (`38EB:0005 Kbd Mouse`) with working keyboard input and Welcome Disk (`737,280 B`) TFTP upload & mount on `A:`.
 - **Live Autonomous Bring-Up Verified:** Cold Stage-1 -> Stage-2 boot (`PNCF` NVRAM + `PNRM` BIOS `v1.32f`), `[BOOT] RM Nimbus PC-186 released from reset!`, `RTL8201F` RMII link up (`PHY addr=0x01, ID=0x001C`), DHCP IPv4 lease, ICMP echo (`56..1400 B`, `0%` loss), HTTP `GET /status` (`640x512`, `64 MB` `2x32M` RAMDisk, `fpu_8087`, `ibm_util`) + Web UI, live Welcome Disk (`737,280 B`) TFTP upload & mount, and live USB-OTG HS KVM keyboard/mouse enumeration & keyboard input.
 
+## OSD & Storage Management Summary (Phase 1 / M7 & Phase 2 / M8)
+
+- **Phase 1 — Audio RTL, `PNCF` v2 & Floating `70×21` OSD (`4f0179a`):**
+  - Added 4-bit hardware audio attenuation (`NMB_CTRL[15:12]`) and mute (`NMB_CTRL[11]`) in `nimbus_ahb_bridge.v` / `nimbus_ay8910.v` (`(pcm_signed * audio_gain)[19:4]`), gating `pa_en = !audio_mute` in `nimbusprime_soc.v` (verified in `tb_nimbus_m3_unit.v`).
+  - Upgraded `PNCF` persistence to v2 (`48 B`, auto-migrating v1 `44 B`) with audio attenuation/mute and added `spi_reset_nvram_defaults()`.
+  - Built centered floating `70×21` multi-page OSD (`fw/ctrl/kvm_osd.c`) with HID modifier isolation while open, global audio hotkeys (`Shift+F10/F11/F12` + HID media keys), read-only hierarchical FAT16/FAT32 browser (`fw/ctrl/fat_fs.{h,c}`), `PCF8573` RTC & `ER59256` NVRAM editor, and 5 Hz CPU status & DDR3 hex monitor.
+- **Phase 2 — Full R/W FAT16/FAT32, Write-Back Cache, File Manager & Formatter:**
+  - Added `sd_card_write_sector()` (`CMD24`), `sd_read_csd_sectors()` (`CMD9` v1/v2 with bounded token wait), `usb_msc_write_sector()` (`SCSI WRITE(10)`), and `usb_msc_read_capacity()` (`SCSI READ CAPACITY(10)`), plus `CMD9` CSD v2.0 support in Verilator `SdCardSim`.
+  - Extended `fw/ctrl/fat_fs.{h,c}` to a host-testable R/W FAT16/FAT32 engine (`mkdir`, `rename`, `delete`, unaligned RMW writes for `+13 B` `PCM\0`, same-volume & SD↔USB copy with progress callback, MBR+VBR+FSInfo+FAT1/FAT2 volume formatting) verified by `sim/tests/test_fat_fs.c` (`make test-m8-fat`).
+  - Added sector-level DDR3 write-back cache (`g_wb[3]`, dirty bitmaps in `fw/ctrl/blk_srv.c`) with `1.5 s` lazy idle flush, synchronous flush on eject/remount/blank/format/reset, manual Flush All (`~w`), and Save As.
+  - Extended the `70×21` OSD to a 10-item Main Menu with full File Manager, double-confirmed FAT32/FAT16 MicroSD & USB formatter, SASI RAMDisk reformat, and inline ASCII input/confirm modals (`build/pnfw.bin` `~84 KB`, flashed to `0x1C0000` with `FOK` and verified live).
+
 ## Final GW2A-18C Place-and-Route & Timing Closure (`bit-tp20k`, `VIDEO_MODE=2`, `ENABLE_FPU=0`)
 
 Production bitstream `build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs` (`18.000 MHz` SoC, `74.250 MHz` QuickDDR3 `FREQ_MODE=1`, `27.000 MHz` `640x512@60` HDMI, `60.000 MHz` ULPI via `u_pll_ulpi`, `50.000 MHz` RMII, `ENABLE_FPU=0`):
 
 | Resource | Usage (`GW2A-LV18PG256C8/I7`) | Utilization |
 | :--- | :--- | :--- |
-| **Logic** | `19,496 / 20,736` (`17,464 LUT, 1,492 ALU, 90 RAM16`) | `95%` |
-| **Registers (FF)** | `7,582 / 16,173` (`7,561` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
-| **CLS** | `10,170 / 10,368` | `99%` |
+| **Logic** | `19,445 / 20,736` (`17,413 LUT, 1,492 ALU, 90 RAM16`) | `94%` |
+| **Registers (FF)** | `7,587 / 16,173` (`7,566` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
+| **CLS** | `10,210 / 10,368` | `99%` |
 | **BSRAM** | `43 / 46` (`3 SP, 12 SDPB, 26 DPB, 2 pROM`) | `94%` |
-| **DSP** | `0.5 / 24` (`1 MULT18X18`) | `3%` |
+| **DSP** | `1 / 24` (`2 MULT18X18`) | `5%` |
 | **rPLL** | `4 / 4` (`u_pll_soc`, `u_pll_vid`, `u_qddr3`, `u_pll_ulpi`) | `100%` |
 | **I/O Ports** | `107 / 207` | `52%` |
 
@@ -43,9 +57,9 @@ Production bitstream `build/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_t
 
 | Clock Domain | Constraint | Actual Fmax | Logic Levels |
 | :--- | :--- | :--- | :--- |
-| `clk_27` | `27.000 MHz` | `107.365 MHz` | `9` |
-| `eth_ref_clk` | `50.000 MHz` | `125.466 MHz` | `9` |
-| `ulpi_clk_pll` | `59.999 MHz` | `83.625 MHz` | `12` |
-| `clk_25` (SoC) | `18.000 MHz` | `20.030 MHz` | `39` |
-| `pix_clk` (HDMI) | `27.000 MHz` | `135.805 MHz` | `8` |
-| `ddr_clk_x1` (QuickDDR3) | `74.250 MHz` | `74.369 MHz` | `16` |
+| `clk_27` | `27.000 MHz` | `98.690 MHz` | `9` |
+| `eth_ref_clk` | `50.000 MHz` | `139.723 MHz` | `8` |
+| `ulpi_clk_pll` | `59.999 MHz` | `81.774 MHz` | `9` |
+| `clk_25` (SoC) | `18.000 MHz` | `18.537 MHz` | `38` |
+| `pix_clk` (HDMI) | `27.000 MHz` | `127.910 MHz` | `8` |
+| `ddr_clk_x1` (QuickDDR3) | `74.250 MHz` | `75.934 MHz` | `16` |

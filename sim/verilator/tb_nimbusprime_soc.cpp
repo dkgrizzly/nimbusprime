@@ -219,6 +219,15 @@ struct SdCardSim {
             resp_q.push_back(0xFF);
             resp_q.push_back(0x80);
             resp_q.push_back(0x00);
+        } else if (cmd == 9) {
+            resp_q.push_back(0x00); // R1 OK
+            resp_q.push_back(0xFF);
+            resp_q.push_back(0xFE); // Data token
+            uint8_t csd[16] = {0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0x1F, 0, 0, 0, 0, 0, 0}; // CSD v2.0: 32 * 1024 = 32768 sectors (16 MB)
+            for (int i = 0; i < 16; ++i)
+                resp_q.push_back(csd[i]);
+            resp_q.push_back(0x00);
+            resp_q.push_back(0x00);
         } else if (cmd == 17) {
             resp_q.push_back(0x00); // R1 OK
             resp_q.push_back(0xFF);

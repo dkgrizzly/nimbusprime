@@ -3,8 +3,9 @@
 
 #include "regs.h"
 
-static uint8_t  g_sd_sdhc = 0u;
-static uint32_t g_sd_div  = 63u;
+static uint8_t  g_sd_sdhc    = 0u;
+static uint32_t g_sd_div     = 63u;
+static uint32_t g_sd_sectors = 0u;
 
 static void sd_wait(void)
 {
@@ -77,6 +78,93 @@ int sd_card_read_sector(uint32_t lba, uint8_t *dst512)
     sd_cs(0);
     (void)sd_xfer(0xFFu);
     return 0;
+}
+
+int sd_card_write_sector(uint32_t lba, const uint8_t *src512)
+{
+    if (!g_pn.sd_ok || !src512)
+        return -1;
+    uint32_t addr = g_sd_sdhc ? lba : (lba << 9);
+    if (sd_cmd(24u, addr, 0xFFu) != 0x00u) {
+        sd_cs(0);
+        (void)sd_xfer(0xFFu);
+        return -1;
+    }
+    (void)sd_xfer(0xFFu);
+    (void)sd_xfer(0xFEu); /* Single-block write start token */
+    for (uint32_t i = 0u; i < 512u; ++i)
+        (void)sd_xfer(src512[i]);
+    (void)sd_xfer(0xFFu); /* Dummy CRC */
+    (void)sd_xfer(0xFFu);
+    uint8_t resp = sd_xfer(0xFFu);
+    if ((resp & 0x1Fu) != 0x05u) {
+        sd_cs(0);
+        (void)sd_xfer(0xFFu);
+        return -1;
+    }
+    uint32_t t0 = SYS_TIME_LO;
+    while ((uint32_t)(SYS_TIME_LO - t0) < 500000u) {
+        if (sd_xfer(0xFFu) == 0xFFu) {
+            sd_cs(0);
+            (void)sd_xfer(0xFFu);
+            return 0;
+        }
+    }
+    sd_cs(0);
+    (void)sd_xfer(0xFFu);
+    return -1;
+}
+
+static uint32_t sd_read_csd_sectors(void)
+{
+    if (sd_cmd(9u, 0u, 0xFFu) != 0x00u) {
+        sd_cs(0);
+        (void)sd_xfer(0xFFu);
+        return 0u;
+    }
+    uint8_t tok = 0xFFu;
+    for (int i = 0; i < 2048; ++i) {
+        tok = sd_xfer(0xFFu);
+        if (tok == 0xFEu)
+            break;
+        if (tok != 0xFFu)
+            break;
+    }
+    if (tok != 0xFEu) {
+        sd_cs(0);
+        (void)sd_xfer(0xFFu);
+        return 0u;
+    }
+    uint8_t csd[16];
+    for (int i = 0; i < 16; ++i)
+        csd[i] = sd_xfer(0xFFu);
+    (void)sd_xfer(0xFFu);
+    (void)sd_xfer(0xFFu);
+    sd_cs(0);
+    (void)sd_xfer(0xFFu);
+
+    uint8_t csd_ver = (uint8_t)(csd[0] >> 6);
+    if (csd_ver == 1u) {
+        uint32_t c_size = ((uint32_t)(csd[7] & 0x3Fu) << 16)
+                        | ((uint32_t)csd[8] << 8)
+                        | (uint32_t)csd[9];
+        return (c_size + 1u) * 1024u;
+    }
+    uint32_t read_bl_len = (uint32_t)(csd[5] & 0x0Fu);
+    uint32_t c_size = ((uint32_t)(csd[6] & 0x03u) << 10)
+                    | ((uint32_t)csd[7] << 2)
+                    | (uint32_t)(csd[8] >> 6);
+    uint32_t c_size_mult = ((uint32_t)(csd[9] & 0x03u) << 1)
+                         | (uint32_t)(csd[10] >> 7);
+    uint32_t blocknr = (c_size + 1u) << (c_size_mult + 2u);
+    if (read_bl_len >= 9u)
+        return blocknr << (read_bl_len - 9u);
+    return blocknr >> (9u - read_bl_len);
+}
+
+uint32_t sd_card_get_sectors(void)
+{
+    return g_sd_sectors;
 }
 
 static uint16_t rd16(const uint8_t *p)
@@ -259,8 +347,9 @@ int fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag)
 
 void sd_card_init_and_scan(void)
 {
-    g_pn.sd_ok = 0u;
-    g_sd_sdhc  = 0u;
+    g_pn.sd_ok   = 0u;
+    g_sd_sdhc    = 0u;
+    g_sd_sectors = 0u;
 
     if ((GPIO_IN & GPIO_SD_CD_N) != 0u) {
         uart_puts("[SD] No card detected\n");
@@ -329,6 +418,7 @@ void sd_card_init_and_scan(void)
     /* Switch to 12.5 MHz full-speed SPI clock (clk_div = 0) */
     g_sd_div = 0u;
     g_pn.sd_ok = 1u;
+    g_sd_sectors = sd_read_csd_sectors();
     uart_puts(g_sd_sdhc ? "[SD] SDHC card ready @ 12.5 MHz\n" : "[SD] SDSC card ready @ 12.5 MHz\n");
     (void)fat_automount(sd_card_read_sector, "SD");
 }

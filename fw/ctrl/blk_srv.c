@@ -5,15 +5,215 @@
  *     65535 sectors each for MS-DOS 3.10C FAT16 compatibility)
  *   - Mode 1:           1 x 64 MB LUN 0 (131072 sectors for MS-DOS 3.31+ / raw SASI) */
 
+#include "fat_fs.h"
 #include "regs.h"
 
-static uint32_t sasi_cur_base;
-static uint32_t sasi_cur_lba;
-static uint32_t sasi_lun_secs;
-static uint32_t sasi_rem_blks;
-static uint8_t  sasi_is_write;
-static uint8_t  sasi_sense_key;
-static uint32_t sasi_custom_lun0_secs;
+#define WB_IDLE_FLUSH_US 1500000u /* 1.5 s write idle before lazy flush */
+#define WB_MAX_PER_POLL  4u
+
+typedef struct {
+    uint8_t   valid;
+    uint8_t   dev;
+    uint8_t   hdr_off;
+    uint8_t   err;
+    fat_vol_t vol;
+    uint32_t  first_clus;
+    uint32_t  file_size;
+    uint32_t  dirty_cnt;
+    uint32_t  last_wr_us;
+    uint32_t  scan_idx;
+} wb_slot_t;
+
+static uint32_t  sasi_cur_base;
+static uint32_t  sasi_cur_lba;
+static uint32_t  sasi_lun_secs;
+static uint32_t  sasi_rem_blks;
+static uint8_t   sasi_is_write;
+static uint8_t   sasi_sense_key;
+static uint32_t  sasi_custom_lun0_secs;
+
+static wb_slot_t g_wb[3]; /* 0=A:, 1=B:, 2=SASI */
+static uint8_t   g_wb_flp_bm[2][180];
+static uint8_t   g_wb_sasi_bm[16384];
+
+static uint8_t *wb_bm_ptr(uint8_t slot)
+{
+    return (slot < 2u) ? g_wb_flp_bm[slot] : g_wb_sasi_bm;
+}
+
+static uint32_t wb_bm_secs(uint8_t slot)
+{
+    return (slot < 2u) ? 1440u : g_pn.sasi_sectors;
+}
+
+static void wb_set_dirty_flag(uint8_t slot, uint8_t val)
+{
+    if (slot < 2u)
+        g_pn.drv_dirty[slot] = val;
+    else
+        g_pn.sasi_dirty = val;
+}
+
+static void wb_clear_slot(uint8_t slot)
+{
+    if (slot >= 3u)
+        return;
+    g_wb[slot].valid      = 0u;
+    g_wb[slot].err        = 0u;
+    g_wb[slot].dirty_cnt  = 0u;
+    g_wb[slot].scan_idx   = 0u;
+    g_wb[slot].first_clus = 0u;
+    g_wb[slot].file_size  = 0u;
+    g_wb[slot].hdr_off    = 0u;
+    uint8_t *bm = wb_bm_ptr(slot);
+    uint32_t bm_bytes = (slot < 2u) ? 180u : 16384u;
+    for (uint32_t i = 0u; i < bm_bytes; ++i)
+        bm[i] = 0u;
+    wb_set_dirty_flag(slot, 0u);
+}
+
+static void wb_mark_dirty(uint8_t slot, uint32_t lba)
+{
+    if (slot >= 3u || !g_wb[slot].valid)
+        return;
+    uint32_t max_secs = wb_bm_secs(slot);
+    if (lba >= max_secs)
+        return;
+    uint8_t *bm = wb_bm_ptr(slot);
+    uint8_t mask = (uint8_t)(1u << (lba & 7u));
+    if ((bm[lba >> 3] & mask) == 0u) {
+        bm[lba >> 3] |= mask;
+        g_wb[slot].dirty_cnt++;
+    }
+    g_wb[slot].last_wr_us = SYS_TIME_LO;
+    wb_set_dirty_flag(slot, 1u);
+}
+
+static int wb_flush_one_sector(uint8_t slot, uint32_t lba)
+{
+    wb_slot_t *wb = &g_wb[slot];
+    uint32_t base = (slot == 0u) ? DDR2_FLOPPY_A
+                  : (slot == 1u) ? DDR2_FLOPPY_B
+                  : DDR2_RAMDISK;
+    uint32_t addr = base + (lba << 9);
+    uint8_t sec[512];
+    for (uint32_t w = 0u; w < 128u; ++w) {
+        uint32_t v = REG32(addr + (w << 2));
+        uint32_t b = w << 2;
+        sec[b + 0u] = (uint8_t)(v & 0xFFu);
+        sec[b + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+        sec[b + 2u] = (uint8_t)((v >> 16) & 0xFFu);
+        sec[b + 3u] = (uint8_t)((v >> 24) & 0xFFu);
+    }
+    uint32_t foff = (uint32_t)wb->hdr_off + (lba << 9);
+    if (foff + 512u > wb->file_size)
+        return 0; /* Outside file bounds: ignore cleanly */
+    if (fat_file_write_range(&wb->vol, wb->first_clus, wb->file_size, foff, sec, 512u) != 0) {
+        wb->valid = 0u;
+        wb->err   = 1u;
+        uart_puts("[WB] Flush error!\n");
+        return -1;
+    }
+    return 0;
+}
+
+void blk_bind_writeback(uint8_t slot, uint8_t dev, uint32_t first_clus,
+                        uint32_t file_size, uint8_t hdr_off)
+{
+    if (slot >= 3u)
+        return;
+    wb_clear_slot(slot);
+    if (fat_mount(&g_wb[slot].vol, (fat_dev_t)dev) != 0)
+        return;
+    g_wb[slot].valid      = 1u;
+    g_wb[slot].dev        = dev;
+    g_wb[slot].hdr_off    = hdr_off;
+    g_wb[slot].first_clus = first_clus;
+    g_wb[slot].file_size  = file_size;
+    g_wb[slot].last_wr_us = SYS_TIME_LO;
+    if (slot < 2u)
+        g_pn.drv_src[slot] = (dev == FAT_DEV_USB) ? 2u : 1u;
+    else
+        g_pn.sasi_src = (dev == FAT_DEV_USB) ? 2u : 1u;
+}
+
+uint32_t blk_dirty_count(uint8_t slot)
+{
+    return (slot < 3u) ? g_wb[slot].dirty_cnt : 0u;
+}
+
+int blk_flush_drive(uint8_t slot)
+{
+    if (slot >= 3u || !g_wb[slot].valid || g_wb[slot].dirty_cnt == 0u)
+        return 0;
+    wb_slot_t *wb = &g_wb[slot];
+    uint8_t *bm = wb_bm_ptr(slot);
+    uint32_t max_secs = wb_bm_secs(slot);
+    int rc = 0;
+
+    for (uint32_t lba = 0u; lba < max_secs && wb->dirty_cnt > 0u; ++lba) {
+        uint8_t mask = (uint8_t)(1u << (lba & 7u));
+        if ((bm[lba >> 3] & mask) != 0u) {
+            if (wb_flush_one_sector(slot, lba) != 0) {
+                rc = -1;
+                break;
+            }
+            bm[lba >> 3] &= (uint8_t)(~mask);
+            wb->dirty_cnt--;
+        }
+    }
+    if (wb->dirty_cnt == 0u) {
+        wb_set_dirty_flag(slot, 0u);
+        uart_puts(slot == 0u ? "[WB] Synced A:\n" : slot == 1u ? "[WB] Synced B:\n" : "[WB] Synced SASI\n");
+    }
+    return rc;
+}
+
+void blk_flush_all(void)
+{
+    for (uint8_t s = 0u; s < 3u; ++s)
+        (void)blk_flush_drive(s);
+}
+
+void blk_detach_dev_writeback(uint8_t dev)
+{
+    for (uint8_t s = 0u; s < 3u; ++s) {
+        if (g_wb[s].valid && g_wb[s].dev == dev) {
+            (void)blk_flush_drive(s);
+            wb_clear_slot(s);
+            if (s < 2u)
+                g_pn.drv_src[s] = 0u;
+            else
+                g_pn.sasi_src = 0u;
+        }
+    }
+}
+
+int blk_save_floppy_as(uint8_t drv, uint8_t dev, uint32_t dir_clus, const char *name)
+{
+    if (drv > 1u || !g_pn.drv_present[drv] || !name || !name[0])
+        return -1;
+    fat_vol_t vol;
+    if (fat_mount(&vol, (fat_dev_t)dev) != 0)
+        return -1;
+    uint32_t first_clus = 0u;
+    if (fat_create_or_replace_file(&vol, dir_clus, name, FLOPPY_RAW_SIZE, &first_clus) != 0)
+        return -1;
+    uint32_t src_base = (drv == 0u) ? DDR2_FLOPPY_A : DDR2_FLOPPY_B;
+    if (fat_write_file_from_addr(&vol, first_clus, FLOPPY_RAW_SIZE, src_base) != 0)
+        return -1;
+
+    char *dst_name = (drv == 0u) ? g_pn.drv_a_name : g_pn.drv_b_name;
+    uint32_t k = 0u;
+    while (name[k] && k < 23u) {
+        char ch = name[k];
+        if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+        dst_name[k++] = ch;
+    }
+    dst_name[k] = '\0';
+    blk_bind_writeback(drv, dev, first_clus, FLOPPY_RAW_SIZE, 0u);
+    return 0;
+}
 
 static void zero_ddr2_bytes(uint32_t addr, uint32_t bytes)
 {
@@ -114,7 +314,10 @@ static void blk_ramdisk_init_fat16(uint8_t lun)
 
 void blk_ramdisk_format_all(void)
 {
+    (void)blk_flush_drive(2u);
+    wb_clear_slot(2u);
     sasi_custom_lun0_secs = 0u;
+    g_pn.sasi_src         = 0u;
     if (g_pn.ramdisk_mode != 0u) {
         blk_ramdisk_init_fat16(0u);
     } else {
@@ -146,6 +349,9 @@ int blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, con
 {
     if (drv > 1u || !src || len < 512u)
         return -1;
+
+    (void)blk_flush_drive(drv);
+    wb_clear_slot(drv);
 
     uint32_t off = 0u;
     /* Strip 13-byte RM Nimbus PCM\0 header if present */
@@ -191,6 +397,8 @@ void blk_eject_floppy(uint8_t drv)
 {
     if (drv > 1u)
         return;
+    (void)blk_flush_drive(drv);
+    wb_clear_slot(drv);
     g_pn.drv_present[drv] = 0u;
     g_pn.drv_wp[drv]      = 0u;
     g_pn.drv_dirty[drv]   = 0u;
@@ -206,6 +414,8 @@ int blk_create_blank_floppy(uint8_t drv)
 {
     if (drv > 1u)
         return -1;
+    (void)blk_flush_drive(drv);
+    wb_clear_slot(drv);
     uint32_t base = (drv == 0u) ? DDR2_FLOPPY_A : DDR2_FLOPPY_B;
     zero_ddr2_bytes(base, FLOPPY_RAW_SIZE);
 
@@ -252,6 +462,8 @@ int blk_create_blank_floppy(uint8_t drv)
 
 int blk_mount_sasi_from_ddr2(uint32_t byte_len)
 {
+    (void)blk_flush_drive(2u);
+    wb_clear_slot(2u);
     uint32_t secs = byte_len >> 9;
     if (secs == 0u)
         return -1;
@@ -298,6 +510,7 @@ static void serve_fdc(uint32_t st)
                        | ((uint32_t)REG8(NMB_FDC_BUF_BASE + b + 3u) << 24);
             REG32(base + (w << 2)) = v;
         }
+        wb_mark_dirty(drv, lba);
     }
     NMB_FDC_ACK = 1u; /* done, no err */
 }
@@ -497,6 +710,8 @@ static void serve_sasi_data(void)
 {
     if (sasi_is_write) {
         sasi_store_buf_to_sector(sasi_cur_base, sasi_cur_lba);
+        if (sasi_custom_lun0_secs != 0u)
+            wb_mark_dirty(2u, sasi_cur_lba);
         sasi_cur_lba++;
         if (sasi_rem_blks > 0u)
             sasi_rem_blks--;
@@ -525,4 +740,39 @@ void blk_poll(void)
         serve_sasi_cdb();
     else if (st & NMB_STAT_SASI_DAT)
         serve_sasi_data();
+
+    /* Lazy idle write-back flush (up to WB_MAX_PER_POLL sectors per slot) */
+    uint32_t now = SYS_TIME_LO;
+    for (uint8_t slot = 0u; slot < 3u; ++slot) {
+        wb_slot_t *wb = &g_wb[slot];
+        if (!wb->valid || wb->dirty_cnt == 0u)
+            continue;
+        if ((uint32_t)(now - wb->last_wr_us) < WB_IDLE_FLUSH_US)
+            continue;
+        uint8_t *bm = wb_bm_ptr(slot);
+        uint32_t max_secs = wb_bm_secs(slot);
+        if (max_secs == 0u)
+            continue;
+        uint32_t flushed = 0u;
+        uint32_t scanned = 0u;
+        while (flushed < WB_MAX_PER_POLL && wb->dirty_cnt > 0u && scanned < max_secs) {
+            uint32_t lba = wb->scan_idx;
+            wb->scan_idx = (lba + 1u < max_secs) ? (lba + 1u) : 0u;
+            ++scanned;
+            uint8_t mask = (uint8_t)(1u << (lba & 7u));
+            if ((bm[lba >> 3] & mask) != 0u) {
+                if (wb_flush_one_sector(slot, lba) != 0)
+                    break;
+                bm[lba >> 3] &= (uint8_t)(~mask);
+                wb->dirty_cnt--;
+                flushed++;
+            }
+        }
+        if (wb->dirty_cnt == 0u) {
+            wb_set_dirty_flag(slot, 0u);
+            uart_puts(slot == 0u ? "[WB] Synced A:\n" : slot == 1u ? "[WB] Synced B:\n" : "[WB] Synced SASI\n");
+            if (g_pn.osd_visible)
+                kvm_osd_redraw();
+        }
+    }
 }

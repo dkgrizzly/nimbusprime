@@ -256,10 +256,22 @@ int      fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag);
 void     sd_card_init_and_scan(void);
 void     sd_card_rescan(void);
 int      sd_card_read_sector(uint32_t lba, uint8_t *dst512);
+int      sd_card_write_sector(uint32_t lba, const uint8_t *src512);
+uint32_t sd_card_get_sectors(void);
 
 void     usb_host_init_and_scan(void);
 void     usb_host_poll(void);
 int      usb_msc_read_sector(uint32_t lba, uint8_t *dst512);
+int      usb_msc_write_sector(uint32_t lba, const uint8_t *src512);
+uint32_t usb_msc_get_sectors(void);
+
+void     blk_bind_writeback(uint8_t slot, uint8_t dev, uint32_t first_clus,
+                            uint32_t file_size, uint8_t hdr_off);
+int      blk_flush_drive(uint8_t slot);
+void     blk_flush_all(void);
+void     blk_detach_dev_writeback(uint8_t dev);
+int      blk_save_floppy_as(uint8_t drv, uint8_t dev, uint32_t dir_clus, const char *name);
+uint32_t blk_dirty_count(uint8_t slot);
 
 uint8_t  hid_usage_to_xt(uint8_t usage);
 uint8_t  kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod);

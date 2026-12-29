@@ -49,12 +49,14 @@ Because `GW2A-18C` has `20,736` LUT4s and `46 × 18 Kb` BSRAMs (`~103.5 KB`), Ni
 
 | Resource | Production PnR (`VIDEO_MODE=2`, `ENABLE_FPU=0`) | Utilization |
 | :--- | :--- | ---: |
-| **Logic** | `19,496 / 20,736` (`17,464 LUT, 1,492 ALU, 90 RAM16`) | `95%` |
-| **Registers (FF)** | `7,582 / 16,173` (`7,561` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
-| **CLS** | `10,170 / 10,368` | `99%` |
+| **Logic** | `19,445 / 20,736` (`17,413 LUT, 1,492 ALU, 90 RAM16`) | `94%` |
+| **Registers (FF)** | `7,587 / 16,173` (`7,566` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
+| **CLS** | `10,210 / 10,368` | `99%` |
 | **BSRAM** | `43 / 46` (`3 SP, 12 SDPB, 26 DPB, 2 pROM`) | `94%` |
-| **DSP** | `0.5 / 24` (`1 MULT18X18`) | `3%` |
+| **DSP** | `1 / 24` (`2 MULT18X18`) | `5%` |
 | **rPLL** | `4 / 4` (`u_pll_soc`, `u_pll_vid`, `u_qddr3`, `u_pll_ulpi`) | `100%` |
+
+Hardware audio volume and mute control uses `NMB_CTRL[15:12]` (`audio_atten`, `0..15` linear gain scaling `(pcm_signed * audio_gain)[19:4]` in `nimbus_ay8910.v`) and `NMB_CTRL[11]` (`audio_mute`, also gating `pa_en = !audio_mute` on the `LPA4809` amplifier in `nimbusprime_soc.v`).
 
 Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` Compact `80×25` OSD (`2`) + `1024×8` font (`1`), `nimbus_mmu_mem` `4 KB` L1 (`L1_ADDR_BITS=10`, `BIOS_IN_EXT=1`), `icache_xip` `4 KB`, `boot_sram` `2 KB` (`512 × 32`, `BOOT_ADDR_BITS=9`, `1` BSRAM), `eth_mac` RMII rings (`3`), `ulpi_usb_host` CDC (`2`), and `nimbus_sasi_if` / `fdc_if` / `sio` buffers.
 
@@ -80,7 +82,7 @@ Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` C
 | `0x000000 – 0x1BFFFF` | `1.75 MB` | FPGA Bitstream (`.fs` / `.bin`; `.bin` is `~907 KB`) |
 | `0x1C0000 – 0x1FFFFF` | `256 KB` | `PNFW` Stage-2 Control Firmware (16 B header + `ctrl.bin`) |
 | `0x300000 – 0x37FFFF` | `512 KB` | `PNRM` Multi-Slot Nimbus BIOS Pack (`v1.32f`, `v1.31a`, `v1.40d`) |
-| `0x380000 – 0x38FFFF` | `64 KB` | `PNCF` Persistent `ER59256` NVRAM + Settings |
+| `0x380000 – 0x38FFFF` | `64 KB` | `PNCF` v2 (`48 B`) Persistent `ER59256` NVRAM + Settings (incl. audio atten/mute; auto-migrates v1 `44 B`) |
 
 ---
 

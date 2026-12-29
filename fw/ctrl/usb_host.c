@@ -37,6 +37,7 @@ static uint8_t       g_msc_port      = 0u;
 static uint8_t       g_msc_dt_in     = 0u;
 static uint8_t       g_msc_dt_out    = 0u;
 static uint32_t      g_msc_tag       = 1u;
+static uint32_t      g_msc_sectors   = 0u;
 
 static usb_hid_dev_t g_kbd;
 static usb_hid_dev_t g_mouse;
@@ -468,6 +469,75 @@ int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
     return (csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0u) ? 0 : -1;
 }
 
+int usb_msc_write_sector(uint32_t lba, const uint8_t *src512)
+{
+    if (!g_pn.usb_msc_ok || !src512)
+        return -1;
+    uint8_t cbw[31];
+    for (int i = 0; i < 31; ++i)
+        cbw[i] = 0u;
+    cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
+    uint32_t tag = g_msc_tag++;
+    cbw[4] = (uint8_t)(tag);
+    cbw[5] = (uint8_t)(tag >> 8);
+    cbw[6] = (uint8_t)(tag >> 16);
+    cbw[7] = (uint8_t)(tag >> 24);
+    cbw[8] = 0x00u; cbw[9] = 0x02u; /* 512 bytes */
+    cbw[12] = 0x00u;                 /* Data OUT */
+    cbw[14] = 10u;                   /* CDB length */
+    cbw[15] = 0x2Au;                 /* SCSI WRITE(10) */
+    cbw[17] = (uint8_t)(lba >> 24);
+    cbw[18] = (uint8_t)(lba >> 16);
+    cbw[19] = (uint8_t)(lba >> 8);
+    cbw[20] = (uint8_t)(lba);
+    cbw[23] = 1u;                    /* 1 sector */
+
+    if (usb_bulk_out(cbw, 31u) != 0)
+        return -1;
+    if (usb_bulk_out(src512, 512u) != 0)
+        return -1;
+    uint8_t csw[13];
+    if (usb_bulk_in(csw, 13u) < 13)
+        return -1;
+    return (csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0u) ? 0 : -1;
+}
+
+static uint32_t usb_msc_read_capacity(void)
+{
+    uint8_t cbw[31];
+    for (int i = 0; i < 31; ++i)
+        cbw[i] = 0u;
+    cbw[0] = 'U'; cbw[1] = 'S'; cbw[2] = 'B'; cbw[3] = 'C';
+    uint32_t tag = g_msc_tag++;
+    cbw[4] = (uint8_t)(tag);
+    cbw[5] = (uint8_t)(tag >> 8);
+    cbw[6] = (uint8_t)(tag >> 16);
+    cbw[7] = (uint8_t)(tag >> 24);
+    cbw[8] = 8u;     /* 8 bytes response */
+    cbw[12] = 0x80u; /* Data IN */
+    cbw[14] = 10u;
+    cbw[15] = 0x25u; /* SCSI READ CAPACITY(10) */
+
+    if (usb_bulk_out(cbw, 31u) != 0)
+        return 0u;
+    uint8_t cap[8];
+    if (usb_bulk_in(cap, 8u) < 8)
+        return 0u;
+    uint8_t csw[13];
+    if (usb_bulk_in(csw, 13u) < 13)
+        return 0u;
+    if (csw[0] != 'U' || csw[1] != 'S' || csw[2] != 'B' || csw[3] != 'S' || csw[12] != 0u)
+        return 0u;
+    uint32_t last_lba = ((uint32_t)cap[0] << 24) | ((uint32_t)cap[1] << 16)
+                      | ((uint32_t)cap[2] << 8)  | (uint32_t)cap[3];
+    return (last_lba == 0xFFFFFFFFu) ? 0xFFFFFFFFu : (last_lba + 1u);
+}
+
+uint32_t usb_msc_get_sectors(void)
+{
+    return g_msc_sectors;
+}
+
 static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_split,
                                    uint8_t port, uint8_t is_ls, uint16_t vid, uint16_t pid)
 {
@@ -596,6 +666,7 @@ static void usb_configure_and_bind(uint8_t addr, uint8_t ep0_mps, uint8_t use_sp
         g_msc_dt_in     = 0u;
         g_msc_dt_out    = 0u;
         g_pn.usb_msc_ok = 1u;
+        g_msc_sectors   = usb_msc_read_capacity();
         uart_puts(" MSC");
         uart_puts("\n");
         (void)fat_automount(usb_msc_read_sector, "USB");
@@ -703,6 +774,7 @@ void usb_host_init_and_scan(void)
     g_root_hs         = 0u;
     g_hub_addr        = 0u;
     g_msc_addr        = 0u;
+    g_msc_sectors     = 0u;
     g_kbd.valid       = 0u;
     g_mouse.valid     = 0u;
     g_prev_mod        = 0u;
@@ -866,11 +938,13 @@ void usb_host_poll(void)
                 detached = (ulpi_read_linestate(0) == 0u) ? 1u : 0u;
             }
             if (detached) {
+                blk_detach_dev_writeback(1u);
                 g_pn.usb_ready    = 0u;
                 g_pn.usb_is_hub   = 0u;
                 g_pn.usb_kbd_ok   = 0u;
                 g_pn.usb_mouse_ok = 0u;
                 g_pn.usb_msc_ok   = 0u;
+                g_msc_sectors     = 0u;
                 g_root_hs         = 0u;
                 g_kbd.valid       = 0u;
                 g_mouse.valid     = 0u;

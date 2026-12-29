@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* NimbusPrime Floating 70x21 Hardware OSD Menu & DDC2 UART KVM Console */
+/* NimbusPrime Floating 70x21 Hardware OSD Menu & DDC2 UART KVM Console
+ * Phase 2: File Manager, Write-Back Sync/Save-As, and FAT16/FAT32 Formatting */
 
 #include "fat_fs.h"
 #include "regs.h"
@@ -24,7 +25,6 @@
 #define WIN_W               70u
 #define WIN_H               21u
 #define WIN_INNER_COL       (WIN_COL + 2u)
-#define WIN_INNER_W         (WIN_W - 4u)
 #define ROW_HDR             (WIN_ROW + 0u)   /* row 2  */
 #define ROW_SUB             (WIN_ROW + 1u)   /* row 3  */
 #define ROW_DIV1            (WIN_ROW + 2u)   /* row 4  */
@@ -35,7 +35,6 @@
 #define ROW_FTR             (WIN_ROW + 20u)  /* row 22 */
 
 /* Attribute palette (IGRB {I,G,R,B}: bg in [6:4], fg in [3:0]) */
-#define ATTR_TRANSP         0x00u
 #define ATTR_BG             0x1Fu  /* White on Blue */
 #define ATTR_HI             0x1Eu  /* Yellow on Blue */
 #define ATTR_DIM            0x1Bu  /* Cyan on Blue */
@@ -55,7 +54,13 @@ enum {
     OSD_PAGE_SETTINGS,
     OSD_PAGE_RTC_NVRAM,
     OSD_PAGE_CPU_MON,
-    OSD_PAGE_NET_INFO
+    OSD_PAGE_NET_INFO,
+    OSD_PAGE_FM,
+    OSD_PAGE_FM_ACTION,
+    OSD_PAGE_FM_DEST,
+    OSD_PAGE_FORMAT,
+    OSD_PAGE_TEXT_INPUT,
+    OSD_PAGE_CONFIRM
 };
 
 /* Browse target */
@@ -63,8 +68,25 @@ enum {
     BROWSE_TGT_DRVA = 0,
     BROWSE_TGT_DRVB = 1,
     BROWSE_TGT_SASI = 2,
-    BROWSE_TGT_BIOS = 3,
-    BROWSE_TGT_VIEW = 4
+    BROWSE_TGT_BIOS = 3
+};
+
+/* Text input purposes */
+enum {
+    TXT_NONE = 0,
+    TXT_MKDIR,
+    TXT_RENAME,
+    TXT_SAVE_A,
+    TXT_SAVE_B,
+    TXT_FMT_LABEL
+};
+
+/* Confirm modal purposes */
+enum {
+    CFM_NONE = 0,
+    CFM_DELETE,
+    CFM_FMT_STEP1,
+    CFM_FMT_STEP2
 };
 
 #define BROWSE_MAX_ENTRIES  48u
@@ -84,6 +106,7 @@ static uint8_t      g_osd_page      = OSD_PAGE_MAIN;
 static uint8_t      g_osd_cursor    = 0u;
 static uint8_t      g_osd_scroll    = 0u;
 static uint8_t      g_browse_tgt    = BROWSE_TGT_DRVA;
+static uint8_t      g_browse_fm     = 0u; /* 1 when in File Manager mode */
 static fat_dev_t    g_browse_dev    = FAT_DEV_SD;
 static fat_vol_t    g_browse_vol;
 static uint32_t     g_dir_stack[BROWSE_MAX_DEPTH];
@@ -92,6 +115,38 @@ static uint8_t      g_dir_depth     = 0u;
 static fat_dirent_t g_dir_ents[BROWSE_MAX_ENTRIES];
 static uint16_t     g_dir_count     = 0u;
 static uint8_t      g_browse_ok     = 0u;
+
+/* Selected file/dir for FM actions & copy */
+static fat_dirent_t g_act_ent;
+static fat_dev_t    g_act_src_dev   = FAT_DEV_SD;
+static uint32_t     g_act_src_dir   = 0u;
+static fat_vol_t    g_act_src_vol;
+static fat_dev_t    g_dst_dev       = FAT_DEV_USB;
+static fat_vol_t    g_dst_vol;
+static uint32_t     g_dst_stack[BROWSE_MAX_DEPTH];
+static char         g_dst_names[BROWSE_MAX_DEPTH][13];
+static uint8_t      g_dst_depth     = 0u;
+static fat_dirent_t g_dst_ents[BROWSE_MAX_ENTRIES];
+static uint16_t     g_dst_count     = 0u;
+static uint8_t      g_dst_ok        = 0u;
+
+/* Format & Modal State */
+static fat_dev_t    g_fmt_dev       = FAT_DEV_SD;
+static uint8_t      g_fmt_fat32     = 1u;
+static char         g_fmt_label[12];
+static uint8_t      g_txt_purpose   = TXT_NONE;
+static uint8_t      g_txt_ret_page  = OSD_PAGE_MAIN;
+static uint8_t      g_txt_max_len   = 12u;
+static char         g_txt_title[48];
+static char         g_txt_prompt[48];
+static char         g_txt_buf[16];
+static uint8_t      g_txt_len       = 0u;
+static uint8_t      g_cfm_purpose   = CFM_NONE;
+static uint8_t      g_cfm_ret_page  = OSD_PAGE_MAIN;
+static char         g_cfm_line1[64];
+static char         g_cfm_line2[64];
+
+/* Monitor & RTC */
 static uint32_t     g_mon_addr      = 0x000000u;
 static uint8_t      g_mon_preset    = 0u;
 static uint32_t     g_last_mon_us   = 0u;
@@ -115,6 +170,18 @@ static void osd_set_msg(const char *s)
         }
     }
     g_pn.status_msg[i] = '\0';
+}
+
+static void str_cp(char *dst, const char *src, uint32_t cap)
+{
+    uint32_t i = 0u;
+    if (src) {
+        while (src[i] && i + 1u < cap) {
+            dst[i] = src[i];
+            ++i;
+        }
+    }
+    dst[i] = '\0';
 }
 
 static uint32_t fmt_u32(char *dst, uint32_t v)
@@ -151,6 +218,14 @@ static uint32_t app_str(char *dst, uint32_t pos, uint32_t cap, const char *s)
     return pos;
 }
 
+static uint32_t app_u32(char *dst, uint32_t pos, uint32_t cap, uint32_t v)
+{
+    char nb[12];
+    uint32_t n = fmt_u32(nb, v);
+    nb[n] = '\0';
+    return app_str(dst, pos, cap, nb);
+}
+
 static uint32_t app_hex(char *dst, uint32_t pos, uint32_t cap, uint32_t v, uint8_t digits)
 {
     static const char h[16] = "0123456789ABCDEF";
@@ -162,22 +237,16 @@ static uint32_t app_hex(char *dst, uint32_t pos, uint32_t cap, uint32_t v, uint8
 
 static uint32_t app_size(char *dst, uint32_t pos, uint32_t cap, uint32_t bytes)
 {
-    char num[12];
-    uint32_t n;
     if (bytes >= 1024u * 1024u) {
-        n = fmt_u32(num, bytes >> 20);
-        num[n++] = 'M';
-        num[n] = '\0';
-    } else if (bytes >= 1024u) {
-        n = fmt_u32(num, bytes >> 10);
-        num[n++] = 'K';
-        num[n] = '\0';
-    } else {
-        n = fmt_u32(num, bytes);
-        num[n++] = 'B';
-        num[n] = '\0';
+        pos = app_u32(dst, pos, cap, bytes >> 20);
+        return app_str(dst, pos, cap, "M");
     }
-    return app_str(dst, pos, cap, num);
+    if (bytes >= 1024u) {
+        pos = app_u32(dst, pos, cap, bytes >> 10);
+        return app_str(dst, pos, cap, "K");
+    }
+    pos = app_u32(dst, pos, cap, bytes);
+    return app_str(dst, pos, cap, "B");
 }
 
 static uint8_t bcd_to_bin(uint8_t b)
@@ -196,24 +265,6 @@ static uint8_t vol_percent(void)
         return 0u;
     uint32_t gain = 16u - (uint32_t)(g_pn.audio_atten & 0x0Fu);
     return (uint8_t)((gain * 100u + 8u) / 16u);
-}
-
-static uint8_t str_has_ext_ci(const char *s, const char *ext)
-{
-    uint32_t sl = 0u, el = 0u;
-    while (s[sl]) ++sl;
-    while (ext[el]) ++el;
-    if (sl < el)
-        return 0u;
-    for (uint32_t i = 0u; i < el; ++i) {
-        char a = s[sl - el + i];
-        char b = ext[i];
-        if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-        if (b >= 'a' && b <= 'z') b = (char)(b - 32);
-        if (a != b)
-            return 0u;
-    }
-    return 1u;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -250,7 +301,6 @@ static void osd_draw_item(uint32_t row, uint8_t selected, const char *label)
 
 static void osd_clear_frame(void)
 {
-    /* Clear area outside floating 70x21 window to transparent */
     for (uint32_t r = 0u; r < OSD_ROWS; ++r) {
         if (r < WIN_ROW || r >= WIN_ROW + WIN_H) {
             for (uint32_t c = 0u; c < OSD_COLS; ++c)
@@ -282,6 +332,22 @@ static void osd_draw_chrome(const char *title, const char *sub, const char *ftr)
         osd_puts_clip(ROW_MSG, WIN_INNER_COL, WIN_COL + WIN_W - 1u, g_pn.status_msg, ATTR_HI);
     if (ftr)
         osd_puts_clip(ROW_FTR, WIN_INNER_COL, WIN_COL + WIN_W - 1u, ftr, ATTR_FTR);
+}
+
+static void osd_progress_cb(uint32_t done, uint32_t total)
+{
+    char bar[64];
+    uint32_t p = app_str(bar, 0u, sizeof(bar), "WORKING [");
+    uint32_t fill = (total > 0u) ? (uint32_t)((done * 24u) / total) : 0u;
+    if (fill > 24u) fill = 24u;
+    for (uint32_t i = 0u; i < 24u; ++i)
+        bar[p++] = (i < fill) ? '=' : '-';
+    bar[p] = '\0';
+    p = app_str(bar, p, sizeof(bar), "] ");
+    p = app_u32(bar, p, sizeof(bar), (total > 0u) ? ((done * 100u) / total) : 0u);
+    (void)app_str(bar, p, sizeof(bar), " PCT");
+    osd_fill_win_row(ROW_MSG, ' ', ATTR_HI);
+    osd_puts_clip(ROW_MSG, WIN_INNER_COL, WIN_COL + WIN_W - 1u, bar, ATTR_HI);
 }
 
 void uart_put_ip(const uint8_t ip[4])
@@ -340,7 +406,36 @@ static void rtc_apply_to_hw(void)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Hierarchical SD / USB browser                                              */
+/* Modals: text input & confirm                                               */
+/* ------------------------------------------------------------------------- */
+static void open_text_input(uint8_t purpose, uint8_t ret_page, const char *title,
+                            const char *prompt, const char *initial, uint8_t max_len)
+{
+    g_txt_purpose  = purpose;
+    g_txt_ret_page = ret_page;
+    g_txt_max_len  = (max_len > 14u) ? 14u : max_len;
+    str_cp(g_txt_title, title, sizeof(g_txt_title));
+    str_cp(g_txt_prompt, prompt, sizeof(g_txt_prompt));
+    str_cp(g_txt_buf, initial ? initial : "", (uint32_t)g_txt_max_len + 1u);
+    g_txt_len = 0u;
+    while (g_txt_buf[g_txt_len]) ++g_txt_len;
+    g_osd_page = OSD_PAGE_TEXT_INPUT;
+    osd_set_msg("");
+}
+
+static void open_confirm(uint8_t purpose, uint8_t ret_page, const char *line1, const char *line2)
+{
+    g_cfm_purpose  = purpose;
+    g_cfm_ret_page = ret_page;
+    str_cp(g_cfm_line1, line1, sizeof(g_cfm_line1));
+    str_cp(g_cfm_line2, line2, sizeof(g_cfm_line2));
+    g_osd_cursor = 0u; /* Default to Cancel for safety */
+    g_osd_page = OSD_PAGE_CONFIRM;
+    osd_set_msg("");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Browser / File Manager helpers                                             */
 /* ------------------------------------------------------------------------- */
 static void browse_refresh(void)
 {
@@ -350,8 +445,7 @@ static void browse_refresh(void)
         osd_set_msg(g_browse_dev == FAT_DEV_SD ? "No FAT SD card ready." : "No FAT USB drive ready.");
         return;
     }
-    uint32_t cur_clus = g_dir_stack[g_dir_depth];
-    int n = fat_list_dir(&g_browse_vol, cur_clus, g_dir_ents, BROWSE_MAX_ENTRIES);
+    int n = fat_list_dir(&g_browse_vol, g_dir_stack[g_dir_depth], g_dir_ents, BROWSE_MAX_ENTRIES);
     if (n < 0) {
         osd_set_msg("Directory read failed.");
         return;
@@ -360,73 +454,85 @@ static void browse_refresh(void)
     g_browse_ok = 1u;
 }
 
-static void browse_open(uint8_t target)
+static void dst_refresh(void)
+{
+    g_dst_count = 0u;
+    g_dst_ok = 0u;
+    if (fat_mount(&g_dst_vol, g_dst_dev) != 0) {
+        osd_set_msg(g_dst_dev == FAT_DEV_SD ? "Target SD not ready." : "Target USB not ready.");
+        return;
+    }
+    int n = fat_list_dir(&g_dst_vol, g_dst_stack[g_dst_depth], g_dst_ents, BROWSE_MAX_ENTRIES);
+    if (n < 0) {
+        osd_set_msg("Target dir read failed.");
+        return;
+    }
+    g_dst_count = (uint16_t)n;
+    g_dst_ok = 1u;
+}
+
+static void browse_open(uint8_t target, uint8_t fm_mode)
 {
     g_browse_tgt = target;
+    g_browse_fm  = fm_mode;
     if (g_browse_dev == FAT_DEV_SD && !g_pn.sd_ok && g_pn.usb_msc_ok)
         g_browse_dev = FAT_DEV_USB;
     else if (g_browse_dev == FAT_DEV_USB && !g_pn.usb_msc_ok && g_pn.sd_ok)
         g_browse_dev = FAT_DEV_SD;
     g_dir_depth = 0u;
     g_dir_stack[0] = 0u;
-    g_dir_names[0][0] = '/';
-    g_dir_names[0][1] = '\0';
+    str_cp(g_dir_names[0], "/", 13u);
     g_osd_cursor = 0u;
     g_osd_scroll = 0u;
-    g_osd_page = OSD_PAGE_BROWSE;
+    g_osd_page = fm_mode ? OSD_PAGE_FM : OSD_PAGE_BROWSE;
     osd_set_msg("");
     browse_refresh();
 }
 
 static uint16_t browse_total_items(void)
 {
-    /* Item 0: Source toggle, Item 1: Rescan, Item 2 (if depth>0): [..], then entries */
-    return (uint16_t)(2u + (g_dir_depth > 0u ? 1u : 0u) + g_dir_count);
+    uint16_t hdr = g_browse_fm ? 3u : 2u; /* Switch, Rescan, [New Folder if FM] */
+    return (uint16_t)(hdr + (g_dir_depth > 0u ? 1u : 0u) + g_dir_count);
 }
 
-static void browse_mount_entry(const fat_dirent_t *ent)
+static uint16_t dst_total_items(void)
 {
-    uint32_t dst_max = (g_browse_tgt == BROWSE_TGT_SASI) ? RAMDISK_BYTES
-                     : (g_browse_tgt == BROWSE_TGT_BIOS) ? 65536u
+    uint16_t dirs = 0u;
+    for (uint16_t i = 0u; i < g_dst_count; ++i) {
+        if (g_dst_ents[i].attr & 0x10u) ++dirs;
+    }
+    return (uint16_t)(1u + (g_dst_depth > 0u ? 1u : 0u) + dirs);
+}
+
+static void mount_entry_to_slot(const fat_vol_t *vol, fat_dev_t dev,
+                                const fat_dirent_t *ent, uint8_t target)
+{
+    uint32_t dst_max = (target == BROWSE_TGT_SASI) ? RAMDISK_BYTES
+                     : (target == BROWSE_TGT_BIOS) ? 65536u
                      : (FLOPPY_RAW_SIZE + 64u);
-    uint32_t dst_addr = (g_browse_tgt == BROWSE_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
+    uint32_t dst_addr = (target == BROWSE_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
 
     if (ent->size == 0u || ent->size > dst_max) {
         osd_set_msg("File size invalid for target slot.");
         return;
     }
 
-    if (g_browse_tgt == BROWSE_TGT_VIEW) {
-        /* Quick smart-mount from Storage Browser */
-        if (str_has_ext_ci(ent->name, ".ROM") && ent->size == 65536u)
-            g_browse_tgt = BROWSE_TGT_BIOS;
-        else if (ent->size > (FLOPPY_RAW_SIZE + 64u) && ent->size <= RAMDISK_BYTES)
-            g_browse_tgt = BROWSE_TGT_SASI;
-        else if (str_has_ext_ci(ent->name, ".IMG") || str_has_ext_ci(ent->name, ".RAW") ||
-                 str_has_ext_ci(ent->name, ".DSK"))
-            g_browse_tgt = BROWSE_TGT_DRVA;
-        else {
-            osd_set_msg("Select .IMG/.RAW/.DSK or 64K .ROM.");
-            return;
-        }
-        dst_max  = (g_browse_tgt == BROWSE_TGT_SASI) ? RAMDISK_BYTES
-                 : (g_browse_tgt == BROWSE_TGT_BIOS) ? 65536u
-                 : (FLOPPY_RAW_SIZE + 64u);
-        dst_addr = (g_browse_tgt == BROWSE_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
-    }
-
     osd_set_msg("Loading file...");
     kvm_osd_redraw();
 
-    if (fat_read_file_to_addr(&g_browse_vol, ent->first_clus, ent->size, dst_addr, dst_max) != 0) {
+    if (fat_read_file_to_addr(vol, ent->first_clus, ent->size, dst_addr, dst_max) != 0) {
         osd_set_msg("Read error while loading file.");
         return;
     }
 
-    if (g_browse_tgt == BROWSE_TGT_DRVA || g_browse_tgt == BROWSE_TGT_DRVB) {
-        uint8_t drv = (g_browse_tgt == BROWSE_TGT_DRVA) ? 0u : 1u;
-        blk_mount_floppy_from_buf(drv, (const uint8_t *)(uintptr_t)DDR2_STAGING, ent->size, ent->name);
-        g_pn.drv_src[drv] = (g_browse_dev == FAT_DEV_USB) ? 2u : 1u;
+    if (target == BROWSE_TGT_DRVA || target == BROWSE_TGT_DRVB) {
+        uint8_t drv = (target == BROWSE_TGT_DRVA) ? 0u : 1u;
+        const uint8_t *buf = (const uint8_t *)(uintptr_t)DDR2_STAGING;
+        uint8_t hdr_off = (ent->size >= (FLOPPY_RAW_SIZE + FLOPPY_PCM_HDR) &&
+                           buf[0] == 'P' && buf[1] == 'C' && buf[2] == 'M' && buf[3] == 0u)
+                           ? FLOPPY_PCM_HDR : 0u;
+        blk_mount_floppy_from_buf(drv, buf, ent->size, ent->name);
+        blk_bind_writeback(drv, (uint8_t)dev, ent->first_clus, ent->size, hdr_off);
         char msg[48];
         uint32_t p = app_str(msg, 0u, sizeof(msg), drv == 0u ? "Mounted A: " : "Mounted B: ");
         (void)app_str(msg, p, sizeof(msg), ent->name);
@@ -434,12 +540,10 @@ static void browse_mount_entry(const fat_dirent_t *ent)
         g_osd_page = OSD_PAGE_DISKS;
         g_osd_cursor = (drv == 0u) ? 0u : 4u;
         g_osd_scroll = 0u;
-    } else if (g_browse_tgt == BROWSE_TGT_SASI) {
+    } else if (target == BROWSE_TGT_SASI) {
         blk_mount_sasi_from_ddr2(ent->size);
-        g_pn.sasi_src = (g_browse_dev == FAT_DEV_USB) ? 2u : 1u;
-        uint32_t k = 0u;
-        while (ent->name[k] && k < 23u) { g_pn.sasi_name[k] = ent->name[k]; ++k; }
-        g_pn.sasi_name[k] = '\0';
+        str_cp(g_pn.sasi_name, ent->name, sizeof(g_pn.sasi_name));
+        blk_bind_writeback(2u, (uint8_t)dev, ent->first_clus, ent->size, 0u);
         char msg[48];
         uint32_t p = app_str(msg, 0u, sizeof(msg), "Mounted SASI: ");
         (void)app_str(msg, p, sizeof(msg), ent->name);
@@ -447,7 +551,8 @@ static void browse_mount_entry(const fat_dirent_t *ent)
         g_osd_page = OSD_PAGE_DISKS;
         g_osd_cursor = 8u;
         g_osd_scroll = 0u;
-    } else if (g_browse_tgt == BROWSE_TGT_BIOS) {
+    } else if (target == BROWSE_TGT_BIOS) {
+        blk_flush_all();
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
         for (uint32_t w = 0u; w < 16384u; ++w)
             REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
@@ -472,19 +577,13 @@ static void render_page_main(void)
     if (g_pn.audio_mute) {
         p = app_str(sub, p, sizeof(sub), "MUTE");
     } else {
-        char nb[12];
-        uint32_t n = fmt_u32(nb, vol_percent());
-        nb[n] = '\0';
-        p = app_str(sub, p, sizeof(sub), nb);
+        p = app_u32(sub, p, sizeof(sub), vol_percent());
         p = app_str(sub, p, sizeof(sub), " PCT");
     }
     p = app_str(sub, p, sizeof(sub), "  IP:");
     if (g_pn.ip[0]) {
         for (int i = 0; i < 4; ++i) {
-            char nb[6];
-            uint32_t n = fmt_u32(nb, g_pn.ip[i]);
-            nb[n] = '\0';
-            p = app_str(sub, p, sizeof(sub), nb);
+            p = app_u32(sub, p, sizeof(sub), g_pn.ip[i]);
             if (i < 3) p = app_str(sub, p, sizeof(sub), ".");
         }
     } else {
@@ -495,90 +594,115 @@ static void render_page_main(void)
                     sub,
                     "UP/DN:Move  ENTER:Open  F12/ESC:Close  SHIFT+F10/11/12:Audio");
 
-    static const char *const k_items[9] = {
-        "Floppy and SASI Disk Drives (Mount/Eject/Blank)",
+    static const char *const k_items[10] = {
+        "Floppy and SASI Disk Drives (Mount/Save/Sync)",
+        "File Manager (SD/USB Browse, Copy, Ren, Del)",
+        "Format Storage (MicroSD / USB / RAMDisk)",
         "Audio Volume and Output Mute (PT8211 + Amp)",
         "System Settings (BIOS, Speed, RAM, 8087, Util)",
         "RTC Clock and ER59256 NVRAM Editor",
         "CPU Status and DDR3 Memory Hex Monitor",
-        "Storage Browser (MicroSD / USB MSC)",
         "Network and Hardware Information",
         "Save Config and NVRAM to Flash (PNCF v2)",
         "Reset RM Nimbus PC-186 CPU"
     };
-    for (uint32_t i = 0u; i < 9u; ++i)
+    for (uint32_t i = 0u; i < 10u; ++i)
         osd_draw_item(ROW_BODY + 1u + i, (g_osd_cursor == i), k_items[i]);
 
     char line[72];
     p = app_str(line, 0u, sizeof(line), "A:");
     p = app_str(line, p, sizeof(line), g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY");
-    p = app_str(line, p, sizeof(line), "   B:");
+    if (g_pn.drv_dirty[0]) p = app_str(line, p, sizeof(line), "[D]");
+    p = app_str(line, p, sizeof(line), "  B:");
     p = app_str(line, p, sizeof(line), g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY");
+    if (g_pn.drv_dirty[1]) p = app_str(line, p, sizeof(line), "[D]");
     osd_puts_clip(ROW_BODY + 12u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, line, ATTR_DIM);
+}
+
+static uint32_t append_drv_badges(char *s, uint32_t p, uint32_t cap, uint8_t slot)
+{
+    uint8_t src = (slot < 2u) ? g_pn.drv_src[slot] : g_pn.sasi_src;
+    uint8_t wp  = (slot < 2u) ? g_pn.drv_wp[slot]  : 0u;
+    uint32_t dc = blk_dirty_count(slot);
+    if (src == 1u) p = app_str(s, p, cap, " [SD]");
+    else if (src == 2u) p = app_str(s, p, cap, " [USB]");
+    if (wp) p = app_str(s, p, cap, " [WP]");
+    if (dc > 0u) {
+        p = app_str(s, p, cap, " [DIRTY:");
+        p = app_u32(s, p, cap, dc);
+        p = app_str(s, p, cap, "]");
+    }
+    return p;
 }
 
 static void render_page_disks(void)
 {
     osd_draw_chrome("Floppy and SASI Disk Drives",
-                    "Mount from MicroSD / USB MSC, Eject, Write-Protect, or Blank",
+                    "Write-back cache flushes lazily after 1.5s idle",
                     "UP/DN:Move  ENTER:Select  ESC:Back");
 
-    char lines[11][68];
+    char lines[14][68];
     uint32_t p;
 
     p = app_str(lines[0], 0u, 68u, "Drive A Mount : ");
     p = app_str(lines[0], p, 68u, g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY");
-    if (g_pn.drv_present[0] && g_pn.drv_wp[0]) (void)app_str(lines[0], p, 68u, " [WP]");
-
-    (void)app_str(lines[1], 0u, 68u, "Drive A Eject");
+    if (g_pn.drv_present[0]) (void)append_drv_badges(lines[0], p, 68u, 0u);
+    (void)app_str(lines[1], 0u, 68u, "Drive A Eject (Flush if Dirty)");
     p = app_str(lines[2], 0u, 68u, "Drive A Write-Protect : ");
     (void)app_str(lines[2], p, 68u, g_pn.drv_wp[0] ? "ON" : "OFF");
     (void)app_str(lines[3], 0u, 68u, "Drive A Create Blank 720K FAT12");
+    (void)app_str(lines[4], 0u, 68u, "Drive A Save As .IMG (SD/USB)...");
 
-    p = app_str(lines[4], 0u, 68u, "Drive B Mount : ");
-    p = app_str(lines[4], p, 68u, g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY");
-    if (g_pn.drv_present[1] && g_pn.drv_wp[1]) (void)app_str(lines[4], p, 68u, " [WP]");
+    p = app_str(lines[5], 0u, 68u, "Drive B Mount : ");
+    p = app_str(lines[5], p, 68u, g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY");
+    if (g_pn.drv_present[1]) (void)append_drv_badges(lines[5], p, 68u, 1u);
+    (void)app_str(lines[6], 0u, 68u, "Drive B Eject (Flush if Dirty)");
+    p = app_str(lines[7], 0u, 68u, "Drive B Write-Protect : ");
+    (void)app_str(lines[7], p, 68u, g_pn.drv_wp[1] ? "ON" : "OFF");
+    (void)app_str(lines[8], 0u, 68u, "Drive B Create Blank 720K FAT12");
+    (void)app_str(lines[9], 0u, 68u, "Drive B Save As .IMG (SD/USB)...");
 
-    (void)app_str(lines[5], 0u, 68u, "Drive B Eject");
-    p = app_str(lines[6], 0u, 68u, "Drive B Write-Protect : ");
-    (void)app_str(lines[6], p, 68u, g_pn.drv_wp[1] ? "ON" : "OFF");
-    (void)app_str(lines[7], 0u, 68u, "Drive B Create Blank 720K FAT12");
+    p = app_str(lines[10], 0u, 68u, "SASI HD Mount .IMG : ");
+    p = app_str(lines[10], p, 68u, g_pn.sasi_name[0] ? g_pn.sasi_name : (g_pn.ramdisk_mode ? "RAMDISK 1x64M" : "RAMDISK 2x32M"));
+    (void)append_drv_badges(lines[10], p, 68u, 2u);
+    p = app_str(lines[11], 0u, 68u, "SASI HD Reformat RAMDisk : ");
+    (void)app_str(lines[11], p, 68u, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
+    (void)app_str(lines[12], 0u, 68u, "Load Custom 64K BIOS.ROM...");
+    uint32_t tot_d = blk_dirty_count(0u) + blk_dirty_count(1u) + blk_dirty_count(2u);
+    p = app_str(lines[13], 0u, 68u, "Sync / Flush All Dirty Disks Now (");
+    p = app_u32(lines[13], p, 68u, tot_d);
+    (void)app_str(lines[13], p, 68u, " dirty)");
 
-    p = app_str(lines[8], 0u, 68u, "SASI HD Mount .IMG : ");
-    (void)app_str(lines[8], p, 68u, g_pn.sasi_name[0] ? g_pn.sasi_name : (g_pn.ramdisk_mode ? "RAMDISK 1x64M" : "RAMDISK 2x32M"));
-
-    p = app_str(lines[9], 0u, 68u, "SASI HD Reformat RAMDisk : ");
-    (void)app_str(lines[9], p, 68u, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
-
-    (void)app_str(lines[10], 0u, 68u, "Load Custom 64K BIOS.ROM...");
-
-    for (uint32_t i = 0u; i < 11u; ++i)
-        osd_draw_item(ROW_BODY + 1u + i, (g_osd_cursor == i), lines[i]);
+    for (uint32_t i = 0u; i < 14u; ++i)
+        osd_draw_item(ROW_BODY + i, (g_osd_cursor == i), lines[i]);
 }
 
 static void render_page_browse(void)
 {
     char title[72], sub[72];
-    uint32_t p = app_str(title, 0u, sizeof(title), "Browse ");
+    uint32_t p = app_str(title, 0u, sizeof(title), g_browse_fm ? "File Manager: " : "Mount Browser: ");
     p = app_str(title, p, sizeof(title), g_browse_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
-    p = app_str(title, p, sizeof(title), " -> ");
-    (void)app_str(title, p, sizeof(title),
-                  g_browse_tgt == BROWSE_TGT_DRVA ? "Drive A:" :
-                  g_browse_tgt == BROWSE_TGT_DRVB ? "Drive B:" :
-                  g_browse_tgt == BROWSE_TGT_SASI ? "SASI HD" :
-                  g_browse_tgt == BROWSE_TGT_BIOS ? "BIOS.ROM" : "Auto-Mount");
+    if (!g_browse_fm) {
+        p = app_str(title, p, sizeof(title), " -> ");
+        (void)app_str(title, p, sizeof(title),
+                      g_browse_tgt == BROWSE_TGT_DRVA ? "A:" :
+                      g_browse_tgt == BROWSE_TGT_DRVB ? "B:" :
+                      g_browse_tgt == BROWSE_TGT_SASI ? "SASI" : "BIOS");
+    }
 
     p = app_str(sub, 0u, sizeof(sub), "PATH: ");
     for (uint8_t d = 0u; d <= g_dir_depth; ++d) {
         if (d > 1u) p = app_str(sub, p, sizeof(sub), "/");
         p = app_str(sub, p, sizeof(sub), g_dir_names[d]);
     }
-    if (g_browse_ok) {
+    if (g_browse_ok)
         p = app_str(sub, p, sizeof(sub), g_browse_vol.is_fat32 ? "  [FAT32]" : "  [FAT16]");
-    }
 
-    osd_draw_chrome(title, sub, "UP/DN:Move  ENTER:Open/Mount  TAB:SD/USB  ESC:Back");
+    osd_draw_chrome(title, sub,
+                    g_browse_fm ? "ENTER:Open/Act  RT/SPC:DirAct  TAB:SD/USB  ESC:Back"
+                                : "UP/DN:Move  ENTER:Open/Mount  TAB:SD/USB  ESC:Back");
 
+    uint16_t hdr = g_browse_fm ? 3u : 2u;
     uint16_t tot = browse_total_items();
     if (g_osd_cursor < g_osd_scroll)
         g_osd_scroll = g_osd_cursor;
@@ -595,10 +719,12 @@ static void render_page_browse(void)
             (void)app_str(row, q, sizeof(row), g_browse_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
         } else if (idx == 1u) {
             (void)app_str(row, 0u, sizeof(row), "[Rescan Media]");
-        } else if (g_dir_depth > 0u && idx == 2u) {
+        } else if (g_browse_fm && idx == 2u) {
+            (void)app_str(row, 0u, sizeof(row), "[New Folder...]");
+        } else if (g_dir_depth > 0u && idx == hdr) {
             (void)app_str(row, 0u, sizeof(row), "[..] Parent Directory");
         } else {
-            uint16_t ei = (uint16_t)(idx - 2u - (g_dir_depth > 0u ? 1u : 0u));
+            uint16_t ei = (uint16_t)(idx - hdr - (g_dir_depth > 0u ? 1u : 0u));
             const fat_dirent_t *ent = &g_dir_ents[ei];
             if (ent->attr & 0x10u) {
                 uint32_t q = app_str(row, 0u, sizeof(row), "[DIR] ");
@@ -614,9 +740,157 @@ static void render_page_browse(void)
         osd_draw_item(ROW_BODY + r, (g_osd_cursor == idx), row);
     }
     if (!g_browse_ok) {
-        osd_puts_clip(ROW_BODY + 4u, WIN_INNER_COL, WIN_COL + WIN_W - 1u,
+        osd_puts_clip(ROW_BODY + 5u, WIN_INNER_COL, WIN_COL + WIN_W - 1u,
                       "No FAT16/FAT32 volume detected on selected device.", ATTR_WARN);
     }
+}
+
+static void render_page_fm_action(void)
+{
+    char title[72];
+    uint32_t p = app_str(title, 0u, sizeof(title), (g_act_ent.attr & 0x10u) ? "Folder: " : "File: ");
+    (void)app_str(title, p, sizeof(title), g_act_ent.name);
+
+    char sub[72];
+    p = app_str(sub, 0u, sizeof(sub), g_act_src_dev == FAT_DEV_SD ? "Device: MicroSD" : "Device: USB MSC");
+    if (!(g_act_ent.attr & 0x10u)) {
+        p = app_str(sub, p, sizeof(sub), "   Size: ");
+        (void)app_size(sub, p, sizeof(sub), g_act_ent.size);
+    }
+    osd_draw_chrome(title, sub, "UP/DN:Move  ENTER:Run  ESC:Back");
+
+    if (g_act_ent.attr & 0x10u) {
+        static const char *const k_dir_acts[3] = {
+            "Open Directory",
+            "Rename Folder...",
+            "Delete Folder (Must Be Empty)..."
+        };
+        for (uint32_t i = 0u; i < 3u; ++i)
+            osd_draw_item(ROW_BODY + 2u + i, (g_osd_cursor == i), k_dir_acts[i]);
+    } else {
+        static const char *const k_file_acts[8] = {
+            "Mount as Floppy A: (Write-Back)",
+            "Mount as Floppy B: (Write-Back)",
+            "Mount as SASI HD (Write-Back)",
+            "Load as 64K BIOS.ROM and Reset",
+            "Rename File...",
+            "Copy to Other Device (SD/USB)...",
+            "Copy to Folder (Same Device)...",
+            "Delete File..."
+        };
+        for (uint32_t i = 0u; i < 8u; ++i)
+            osd_draw_item(ROW_BODY + 1u + i, (g_osd_cursor == i), k_file_acts[i]);
+    }
+}
+
+static void render_page_fm_dest(void)
+{
+    char title[72], sub[72];
+    uint32_t p = app_str(title, 0u, sizeof(title), "Copy ");
+    p = app_str(title, p, sizeof(title), g_act_ent.name);
+    p = app_str(title, p, sizeof(title), " -> ");
+    (void)app_str(title, p, sizeof(title), g_dst_dev == FAT_DEV_SD ? "MicroSD" : "USB MSC");
+
+    p = app_str(sub, 0u, sizeof(sub), "DEST: ");
+    for (uint8_t d = 0u; d <= g_dst_depth; ++d) {
+        if (d > 1u) p = app_str(sub, p, sizeof(sub), "/");
+        p = app_str(sub, p, sizeof(sub), g_dst_names[d]);
+    }
+    osd_draw_chrome(title, sub, "UP/DN:Move  ENTER:Select  ESC:Cancel");
+
+    uint16_t tot = dst_total_items();
+    if (g_osd_cursor < g_osd_scroll)
+        g_osd_scroll = g_osd_cursor;
+    if (g_osd_cursor >= g_osd_scroll + BODY_ROWS)
+        g_osd_scroll = (uint8_t)(g_osd_cursor - BODY_ROWS + 1u);
+
+    uint16_t di = 0u;
+    for (uint32_t r = 0u; r < BODY_ROWS; ++r) {
+        uint16_t idx = (uint16_t)(g_osd_scroll + r);
+        if (idx >= tot) break;
+        char row[68];
+        if (idx == 0u) {
+            (void)app_str(row, 0u, sizeof(row), "[Copy Here]");
+        } else if (g_dst_depth > 0u && idx == 1u) {
+            (void)app_str(row, 0u, sizeof(row), "[..] Parent Directory");
+        } else {
+            uint16_t want = (uint16_t)(idx - 1u - (g_dst_depth > 0u ? 1u : 0u));
+            uint16_t seen = 0u;
+            for (di = 0u; di < g_dst_count; ++di) {
+                if (g_dst_ents[di].attr & 0x10u) {
+                    if (seen == want) break;
+                    ++seen;
+                }
+            }
+            if (di < g_dst_count) {
+                uint32_t q = app_str(row, 0u, sizeof(row), "[DIR] ");
+                (void)app_str(row, q, sizeof(row), g_dst_ents[di].name);
+            } else {
+                row[0] = '\0';
+            }
+        }
+        osd_draw_item(ROW_BODY + r, (g_osd_cursor == idx), row);
+    }
+}
+
+static void render_page_format(void)
+{
+    osd_draw_chrome("Format Storage (MicroSD / USB / RAMDisk)",
+                    "Double-confirmed destructive format for SD/USB",
+                    "UP/DN:Move  ENTER:Select  ESC:Back");
+
+    char sd_l[68], usb_l[68];
+    uint32_t p = app_str(sd_l, 0u, sizeof(sd_l), "MicroSD : ");
+    if (g_pn.sd_ok) {
+        p = app_u32(sd_l, p, sizeof(sd_l), sd_card_get_sectors() >> 11);
+        (void)app_str(sd_l, p, sizeof(sd_l), " MB READY");
+    } else {
+        (void)app_str(sd_l, p, sizeof(sd_l), "NOT DETECTED");
+    }
+    p = app_str(usb_l, 0u, sizeof(usb_l), "USB MSC : ");
+    if (g_pn.usb_msc_ok) {
+        p = app_u32(usb_l, p, sizeof(usb_l), usb_msc_get_sectors() >> 11);
+        (void)app_str(usb_l, p, sizeof(usb_l), " MB READY");
+    } else {
+        (void)app_str(usb_l, p, sizeof(usb_l), "NOT DETECTED");
+    }
+
+    osd_puts_clip(ROW_BODY + 0u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, sd_l, g_pn.sd_ok ? ATTR_OK : ATTR_DIM);
+    osd_puts_clip(ROW_BODY + 1u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, usb_l, g_pn.usb_msc_ok ? ATTR_OK : ATTR_DIM);
+
+    static const char *const k_fmt[6] = {
+        "Format MicroSD as FAT32...",
+        "Format MicroSD as FAT16...",
+        "Format USB Drive as FAT32...",
+        "Format USB Drive as FAT16...",
+        "Reformat SASI RAMDisk (64 MB FAT16)",
+        "Rescan MicroSD Card"
+    };
+    for (uint32_t i = 0u; i < 6u; ++i)
+        osd_draw_item(ROW_BODY + 3u + i, (g_osd_cursor == i), k_fmt[i]);
+}
+
+static void render_page_text_input(void)
+{
+    osd_draw_chrome(g_txt_title, g_txt_prompt, "TYPE:A-Z/0-9/._-  BS:Del  ENTER:OK  ESC:Cancel");
+    char box[68];
+    uint32_t p = app_str(box, 0u, sizeof(box), "> ");
+    p = app_str(box, p, sizeof(box), g_txt_buf);
+    (void)app_str(box, p, sizeof(box), "_");
+    osd_fill_win_row(ROW_BODY + 4u, ' ', ATTR_SEL);
+    osd_puts_clip(ROW_BODY + 4u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, box, ATTR_SEL);
+}
+
+static void render_page_confirm(void)
+{
+    osd_draw_chrome("Confirmation Required",
+                    "Review carefully before proceeding",
+                    "UP/DN:Choose  ENTER:Confirm  ESC:Cancel");
+    osd_puts_clip(ROW_BODY + 2u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, g_cfm_line1, ATTR_WARN);
+    osd_puts_clip(ROW_BODY + 4u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, g_cfm_line2, ATTR_HI);
+    osd_draw_item(ROW_BODY + 7u, (g_osd_cursor == 0u), "Cancel (Keep Data Safe)");
+    osd_draw_item(ROW_BODY + 9u, (g_osd_cursor == 1u),
+                  g_cfm_purpose == CFM_FMT_STEP1 ? "Yes, Continue to Final Confirm" : "YES, PROCEED");
 }
 
 static void render_page_audio(void)
@@ -632,10 +906,7 @@ static void render_page_audio(void)
         bar[p++] = (i < gain) ? '=' : '-';
     bar[p] = '\0';
     p = app_str(bar, p, sizeof(bar), "] ");
-    char nb[12];
-    uint32_t n = fmt_u32(nb, vol_percent());
-    nb[n] = '\0';
-    p = app_str(bar, p, sizeof(bar), nb);
+    p = app_u32(bar, p, sizeof(bar), vol_percent());
     (void)app_str(bar, p, sizeof(bar), " PCT");
 
     osd_draw_item(ROW_BODY + 2u, (g_osd_cursor == 0u), bar);
@@ -647,9 +918,7 @@ static void render_page_audio(void)
 
     char step[68];
     p = app_str(step, 0u, sizeof(step), "Attenuation step: ");
-    n = fmt_u32(nb, g_pn.audio_atten);
-    nb[n] = '\0';
-    p = app_str(step, p, sizeof(step), nb);
+    p = app_u32(step, p, sizeof(step), g_pn.audio_atten);
     (void)app_str(step, p, sizeof(step), " / 15  (0 = 100 PCT, 15 = MIN)");
     osd_puts_clip(ROW_BODY + 9u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, step, ATTR_DIM);
     osd_puts_clip(ROW_BODY + 11u, WIN_INNER_COL, WIN_COL + WIN_W - 1u,
@@ -668,22 +937,16 @@ static void render_page_settings(void)
     p = app_str(lines[0], 0u, 68u, "BIOS Slot        : ");
     (void)app_str(lines[0], p, 68u,
                   g_pn.bios_names[g_pn.bios_slot][0] ? g_pn.bios_names[g_pn.bios_slot] : "v1.32f");
-
     p = app_str(lines[1], 0u, 68u, "CPU Clock Speed  : ");
     (void)app_str(lines[1], p, 68u, g_pn.pace_8mhz ? "8.000 MHz (Stock)" : "Turbo (Max)");
-
     p = app_str(lines[2], 0u, 68u, "Main RAM Size    : ");
     (void)app_str(lines[2], p, 68u, g_pn.ram_1536k ? "1536 KB" : "1024 KB");
-
     p = app_str(lines[3], 0u, 68u, "SASI RAMDisk     : ");
     (void)app_str(lines[3], p, 68u, g_pn.ramdisk_mode ? "1 x 64 MB (LUN 0)" : "2 x 32 MB (LUN 0/1)");
-
     p = app_str(lines[4], 0u, 68u, "Intel 8087 FPU   : ");
     (void)app_str(lines[4], p, 68u, g_pn.fpu_en ? "ON" : "OFF");
-
     p = app_str(lines[5], 0u, 68u, "IBM Util PN20162 : ");
     (void)app_str(lines[5], p, 68u, g_pn.util_en ? "ON" : "OFF");
-
     (void)app_str(lines[6], 0u, 68u, "Save Settings and NVRAM to Flash (PNCF v2)");
 
     for (uint32_t i = 0u; i < 7u; ++i)
@@ -697,27 +960,20 @@ static void render_page_rtc_nvram(void)
                     "UP/DN:Move  LT/RT:Adjust  ENTER:Apply/Run  ESC:Back");
 
     char lines[9][68];
-    char nb[12];
-    uint32_t n, p;
+    char nb[4];
+    uint32_t p;
 
-    n = fmt_u32(nb, g_rtc_yr); nb[n] = '\0';
-    p = app_str(lines[0], 0u, 68u, "Year   : "); (void)app_str(lines[0], p, 68u, nb);
-
+    p = app_str(lines[0], 0u, 68u, "Year   : "); (void)app_u32(lines[0], p, 68u, g_rtc_yr);
     (void)fmt_u2(nb, g_rtc_mo); nb[2] = '\0';
     p = app_str(lines[1], 0u, 68u, "Month  : "); (void)app_str(lines[1], p, 68u, nb);
-
     (void)fmt_u2(nb, g_rtc_da); nb[2] = '\0';
     p = app_str(lines[2], 0u, 68u, "Day    : "); (void)app_str(lines[2], p, 68u, nb);
-
     (void)fmt_u2(nb, g_rtc_hh); nb[2] = '\0';
     p = app_str(lines[3], 0u, 68u, "Hour   : "); (void)app_str(lines[3], p, 68u, nb);
-
     (void)fmt_u2(nb, g_rtc_mi); nb[2] = '\0';
     p = app_str(lines[4], 0u, 68u, "Minute : "); (void)app_str(lines[4], p, 68u, nb);
-
     (void)fmt_u2(nb, g_rtc_ss); nb[2] = '\0';
     p = app_str(lines[5], 0u, 68u, "Second : "); (void)app_str(lines[5], p, 68u, nb);
-
     (void)app_str(lines[6], 0u, 68u, "Apply Date/Time to PCF8573 RTC");
     (void)app_str(lines[7], 0u, 68u, "Reset ER59256 NVRAM to Defaults");
     (void)app_str(lines[8], 0u, 68u, "Save NVRAM and Config to Flash");
@@ -740,11 +996,7 @@ static void render_page_rtc_nvram(void)
 }
 
 static const uint32_t k_mon_presets[5] = {
-    0x000000u, /* IVT */
-    0x000400u, /* BIOS Data */
-    0x010000u, /* DOS / User */
-    0x080000u, /* HiRAM */
-    0x180000u  /* BIOS ROM */
+    0x000000u, 0x000400u, 0x010000u, 0x080000u, 0x180000u
 };
 
 static void render_page_cpu_mon(void)
@@ -756,8 +1008,8 @@ static void render_page_cpu_mon(void)
     uint32_t csip = NMB_DBG_CSIP;
     uint32_t sys  = NMB_DBG_SYS;
     uint32_t st   = NMB_STAT;
-    char l[72], nb[12];
-    uint32_t p, n;
+    char l[72];
+    uint32_t p;
 
     p = app_str(l, 0u, sizeof(l), "CS:IP ");
     p = app_hex(l, p, sizeof(l), csip >> 16, 4u);
@@ -767,31 +1019,28 @@ static void render_page_cpu_mon(void)
     p = app_str(l, p, sizeof(l), "MCU80:");
     p = app_hex(l, p, sizeof(l), sys & 0xFFu, 2u);
     p = app_str(l, p, sizeof(l), "  IRQ92:");
-    p = app_hex(l, p, sizeof(l), (sys >> 8) & 0xFFu, 2u);
+    (void)app_hex(l, p, sizeof(l), (sys >> 8) & 0xFFu, 2u);
     osd_puts_clip(ROW_BODY + 0u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, l, ATTR_HI);
 
     p = app_str(l, 0u, sizeof(l), "FDC:");
-    n = fmt_u32(nb, g_pn.fdc_ops); nb[n] = '\0'; p = app_str(l, p, sizeof(l), nb);
+    p = app_u32(l, p, sizeof(l), g_pn.fdc_ops);
     p = app_str(l, p, sizeof(l), "  SASI:");
-    n = fmt_u32(nb, g_pn.sasi_ops); nb[n] = '\0'; p = app_str(l, p, sizeof(l), nb);
+    p = app_u32(l, p, sizeof(l), g_pn.sasi_ops);
     p = app_str(l, p, sizeof(l), "  FPU:");
-    n = fmt_u32(nb, g_pn.fpu_ops); nb[n] = '\0'; p = app_str(l, p, sizeof(l), nb);
-    p = app_str(l, p, sizeof(l), "  UMCS:");
-    p = app_hex(l, p, sizeof(l), (sys >> 16) & 0x3FFu, 3u);
+    p = app_u32(l, p, sizeof(l), g_pn.fpu_ops);
+    p = app_str(l, p, sizeof(l), "  DIRTY:");
+    (void)app_u32(l, p, sizeof(l), blk_dirty_count(0u) + blk_dirty_count(1u) + blk_dirty_count(2u));
     osd_puts_clip(ROW_BODY + 1u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, l, ATTR_OK);
 
     p = app_str(l, 0u, sizeof(l), "ADDR ");
     p = app_hex(l, p, sizeof(l), g_mon_addr, 6u);
-    p = app_str(l, p, sizeof(l), g_mon_addr >= 0x180000u ? " [BIOS ROM]" : " [NIMBUS RAM]");
+    (void)app_str(l, p, sizeof(l), g_mon_addr >= 0x180000u ? " [BIOS ROM]" : " [NIMBUS RAM]");
     osd_puts_clip(ROW_BODY + 3u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, l, ATTR_DIM);
 
-    /* 10 rows x 16 bytes = 160 bytes */
     for (uint32_t r = 0u; r < 10u; ++r) {
         uint32_t off = g_mon_addr + r * 16u;
-        if (off >= 0x190000u)
-            break;
-        char row[72];
-        char asc[17];
+        if (off >= 0x190000u) break;
+        char row[72], asc[17];
         p = app_hex(row, 0u, sizeof(row), off, 5u);
         p = app_str(row, p, sizeof(row), ": ");
         for (uint32_t w = 0u; w < 4u; ++w) {
@@ -816,8 +1065,8 @@ static void render_page_net_info(void)
                     "Tang Primer 20K Dock (GW2A-LV18PG256C8/I7)",
                     "ESC/ENTER:Back");
 
-    char l[72], nb[12];
-    uint32_t p, n;
+    char l[72];
+    uint32_t p;
 
     osd_puts_clip(ROW_BODY + 1u, WIN_INNER_COL, WIN_COL + WIN_W - 1u,
                   "Video  : 640x512 at 60 Hz HDMI (640x500 active)", ATTR_HI);
@@ -836,8 +1085,7 @@ static void render_page_net_info(void)
         (void)app_str(l, p, sizeof(l), "DHCP Negotiating...");
     } else {
         for (int i = 0; i < 4; ++i) {
-            n = fmt_u32(nb, g_pn.ip[i]); nb[n] = '\0';
-            p = app_str(l, p, sizeof(l), nb);
+            p = app_u32(l, p, sizeof(l), g_pn.ip[i]);
             if (i < 3) p = app_str(l, p, sizeof(l), ".");
         }
     }
@@ -853,12 +1101,22 @@ static void render_page_net_info(void)
         p = app_str(l, p, sizeof(l), g_pn.usb_is_hub ? "HS Hub" : "Direct HID/MSC");
         if (g_pn.usb_kbd_ok) p = app_str(l, p, sizeof(l), " + KBD");
         if (g_pn.usb_mouse_ok) p = app_str(l, p, sizeof(l), " + MOUSE");
-        if (g_pn.usb_msc_ok) (void)app_str(l, p, sizeof(l), " + MSC");
+        if (g_pn.usb_msc_ok) {
+            p = app_str(l, p, sizeof(l), " + MSC ");
+            p = app_u32(l, p, sizeof(l), usb_msc_get_sectors() >> 11);
+            (void)app_str(l, p, sizeof(l), "M");
+        }
     }
     osd_puts_clip(ROW_BODY + 7u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, l, ATTR_HI);
 
     p = app_str(l, 0u, sizeof(l), "SD Card: ");
-    (void)app_str(l, p, sizeof(l), g_pn.sd_ok ? "Ready (SPI 12.5 MHz)" : "Not Detected");
+    if (g_pn.sd_ok) {
+        p = app_str(l, p, sizeof(l), "Ready ");
+        p = app_u32(l, p, sizeof(l), sd_card_get_sectors() >> 11);
+        (void)app_str(l, p, sizeof(l), " MB (SPI 12.5 MHz)");
+    } else {
+        (void)app_str(l, p, sizeof(l), "Not Detected");
+    }
     osd_puts_clip(ROW_BODY + 8u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, l, ATTR_BG);
 
     p = app_str(l, 0u, sizeof(l), "Sys ID : 0x");
@@ -877,20 +1135,26 @@ void kvm_osd_redraw(void)
     if (!g_pn.osd_visible)
         return;
     switch (g_osd_page) {
-        case OSD_PAGE_MAIN:      render_page_main();      break;
-        case OSD_PAGE_DISKS:     render_page_disks();     break;
-        case OSD_PAGE_BROWSE:    render_page_browse();    break;
-        case OSD_PAGE_AUDIO:     render_page_audio();     break;
-        case OSD_PAGE_SETTINGS:  render_page_settings();  break;
-        case OSD_PAGE_RTC_NVRAM: render_page_rtc_nvram(); break;
-        case OSD_PAGE_CPU_MON:   render_page_cpu_mon();   break;
-        case OSD_PAGE_NET_INFO:  render_page_net_info();  break;
-        default:                 g_osd_page = OSD_PAGE_MAIN; render_page_main(); break;
+        case OSD_PAGE_MAIN:       render_page_main();       break;
+        case OSD_PAGE_DISKS:      render_page_disks();      break;
+        case OSD_PAGE_BROWSE:
+        case OSD_PAGE_FM:         render_page_browse();     break;
+        case OSD_PAGE_FM_ACTION:  render_page_fm_action();  break;
+        case OSD_PAGE_FM_DEST:    render_page_fm_dest();    break;
+        case OSD_PAGE_FORMAT:     render_page_format();     break;
+        case OSD_PAGE_TEXT_INPUT: render_page_text_input(); break;
+        case OSD_PAGE_CONFIRM:    render_page_confirm();    break;
+        case OSD_PAGE_AUDIO:      render_page_audio();      break;
+        case OSD_PAGE_SETTINGS:   render_page_settings();   break;
+        case OSD_PAGE_RTC_NVRAM:  render_page_rtc_nvram();  break;
+        case OSD_PAGE_CPU_MON:    render_page_cpu_mon();    break;
+        case OSD_PAGE_NET_INFO:   render_page_net_info();   break;
+        default:                  g_osd_page = OSD_PAGE_MAIN; render_page_main(); break;
     }
 }
 
 /* ------------------------------------------------------------------------- */
-/* Menu Navigation & Input Handling                                           */
+/* Menu actions                                                               */
 /* ------------------------------------------------------------------------- */
 static void audio_step(int8_t delta_atten)
 {
@@ -919,23 +1183,35 @@ static void osd_go_back(void)
         g_pn.osd_visible = 0u;
         nmb_apply_ctrl();
         uart_puts("[OSD] OFF\n");
-    } else if (g_osd_page == OSD_PAGE_BROWSE && g_browse_tgt != BROWSE_TGT_VIEW) {
+    } else if (g_osd_page == OSD_PAGE_BROWSE) {
         g_osd_page = OSD_PAGE_DISKS;
+        g_osd_cursor = 0u; g_osd_scroll = 0u;
+    } else if (g_osd_page == OSD_PAGE_FM_ACTION || g_osd_page == OSD_PAGE_FM_DEST) {
+        g_osd_page = OSD_PAGE_FM;
+        g_osd_cursor = 0u; g_osd_scroll = 0u;
+    } else if (g_osd_page == OSD_PAGE_TEXT_INPUT) {
+        g_osd_page = g_txt_ret_page;
         g_osd_cursor = 0u;
-        g_osd_scroll = 0u;
+    } else if (g_osd_page == OSD_PAGE_CONFIRM) {
+        g_osd_page = g_cfm_ret_page;
+        g_osd_cursor = 0u;
     } else {
         g_osd_page = OSD_PAGE_MAIN;
-        g_osd_cursor = 0u;
-        g_osd_scroll = 0u;
+        g_osd_cursor = 0u; g_osd_scroll = 0u;
     }
 }
 
 static uint8_t page_item_count(void)
 {
     switch (g_osd_page) {
-        case OSD_PAGE_MAIN:      return 9u;
-        case OSD_PAGE_DISKS:     return 11u;
-        case OSD_PAGE_BROWSE:    return (uint8_t)browse_total_items();
+        case OSD_PAGE_MAIN:      return 10u;
+        case OSD_PAGE_DISKS:     return 14u;
+        case OSD_PAGE_BROWSE:
+        case OSD_PAGE_FM:        return (uint8_t)browse_total_items();
+        case OSD_PAGE_FM_ACTION: return (g_act_ent.attr & 0x10u) ? 3u : 8u;
+        case OSD_PAGE_FM_DEST:   return (uint8_t)dst_total_items();
+        case OSD_PAGE_FORMAT:    return 6u;
+        case OSD_PAGE_CONFIRM:   return 2u;
         case OSD_PAGE_AUDIO:     return 3u;
         case OSD_PAGE_SETTINGS:  return 7u;
         case OSD_PAGE_RTC_NVRAM: return 9u;
@@ -943,11 +1219,93 @@ static uint8_t page_item_count(void)
     }
 }
 
+static void osd_submit_text(void)
+{
+    uint8_t purpose = g_txt_purpose;
+    uint8_t ret = g_txt_ret_page;
+    g_txt_purpose = TXT_NONE;
+
+    if (purpose == TXT_MKDIR) {
+        if (fat_mkdir(&g_browse_vol, g_dir_stack[g_dir_depth], g_txt_buf) == 0)
+            osd_set_msg("Created folder.");
+        else
+            osd_set_msg("mkdir failed (bad name/exists).");
+        browse_refresh();
+        g_osd_page = OSD_PAGE_FM;
+    } else if (purpose == TXT_RENAME) {
+        if (fat_rename(&g_act_src_vol, g_act_src_dir, g_act_ent.name, g_txt_buf) == 0)
+            osd_set_msg("Renamed.");
+        else
+            osd_set_msg("Rename failed.");
+        browse_refresh();
+        g_osd_page = OSD_PAGE_FM;
+    } else if (purpose == TXT_SAVE_A || purpose == TXT_SAVE_B) {
+        uint8_t drv = (purpose == TXT_SAVE_A) ? 0u : 1u;
+        fat_dev_t dev = g_pn.sd_ok ? FAT_DEV_SD : FAT_DEV_USB;
+        if (!g_pn.sd_ok && !g_pn.usb_msc_ok) {
+            osd_set_msg("No SD or USB storage ready.");
+        } else if (blk_save_floppy_as(drv, (uint8_t)dev, 0u, g_txt_buf) == 0) {
+            osd_set_msg("Saved floppy and bound write-back.");
+        } else {
+            osd_set_msg("Save failed (bad 8.3 name or full).");
+        }
+        g_osd_page = OSD_PAGE_DISKS;
+    } else if (purpose == TXT_FMT_LABEL) {
+        str_cp(g_fmt_label, g_txt_buf, sizeof(g_fmt_label));
+        char l1[64], l2[64];
+        uint32_t p = app_str(l1, 0u, sizeof(l1), "FORMAT ");
+        p = app_str(l1, p, sizeof(l1), g_fmt_dev == FAT_DEV_SD ? "MICROSD " : "USB ");
+        p = app_str(l1, p, sizeof(l1), g_fmt_fat32 ? "FAT32 (" : "FAT16 (");
+        p = app_u32(l1, p, sizeof(l1), (g_fmt_dev == FAT_DEV_SD ? sd_card_get_sectors() : usb_msc_get_sectors()) >> 11);
+        (void)app_str(l1, p, sizeof(l1), " MB)");
+        p = app_str(l2, 0u, sizeof(l2), "Label: ");
+        p = app_str(l2, p, sizeof(l2), g_fmt_label[0] ? g_fmt_label : "(NONE)");
+        (void)app_str(l2, p, sizeof(l2), " - ALL DATA WILL BE ERASED!");
+        open_confirm(CFM_FMT_STEP1, OSD_PAGE_FORMAT, l1, l2);
+        return;
+    } else {
+        g_osd_page = ret;
+    }
+    g_osd_cursor = 0u;
+}
+
+static void osd_submit_confirm(void)
+{
+    if (g_osd_cursor == 0u) {
+        osd_set_msg("Cancelled.");
+        g_osd_page = g_cfm_ret_page;
+        g_osd_cursor = 0u;
+        return;
+    }
+    if (g_cfm_purpose == CFM_DELETE) {
+        if (fat_delete(&g_act_src_vol, g_act_src_dir, g_act_ent.name) == 0)
+            osd_set_msg("Deleted.");
+        else
+            osd_set_msg("Delete failed (dir not empty?).");
+        browse_refresh();
+        g_osd_page = OSD_PAGE_FM;
+        g_osd_cursor = 0u;
+    } else if (g_cfm_purpose == CFM_FMT_STEP1) {
+        open_confirm(CFM_FMT_STEP2, OSD_PAGE_FORMAT,
+                     "FINAL WARNING: ERASE AND FORMAT NOW?",
+                     "Mounted images on this device will be flushed first.");
+    } else if (g_cfm_purpose == CFM_FMT_STEP2) {
+        blk_detach_dev_writeback((uint8_t)g_fmt_dev);
+        osd_draw_chrome("Formatting Storage...",
+                        g_fmt_dev == FAT_DEV_SD ? "Writing MicroSD filesystem" : "Writing USB filesystem",
+                        "Please wait...");
+        int rc = fat_format_volume(g_fmt_dev, g_fmt_fat32, g_fmt_label, osd_progress_cb);
+        osd_set_msg(rc == 0 ? "Format complete." : "Format failed.");
+        g_osd_page = OSD_PAGE_FORMAT;
+        g_osd_cursor = 0u;
+    }
+}
+
 static void osd_handle_lr(int8_t dir)
 {
     if (g_osd_page == OSD_PAGE_AUDIO) {
         if (g_osd_cursor == 0u) {
-            audio_step((int8_t)(-dir)); /* RIGHT = louder (lower atten) */
+            audio_step((int8_t)(-dir));
             osd_set_msg("Volume adjusted.");
         } else if (g_osd_cursor == 1u) {
             audio_toggle_mute();
@@ -956,6 +1314,7 @@ static void osd_handle_lr(int8_t dir)
     } else if (g_osd_page == OSD_PAGE_SETTINGS) {
         if (g_osd_cursor == 0u && g_pn.bios_count > 1u) {
             int s = ((int)g_pn.bios_slot + dir + g_pn.bios_count) % g_pn.bios_count;
+            blk_flush_all();
             if (spi_load_bios_slot((uint8_t)s) == 0) {
                 nmb_reset_pulse();
                 osd_set_msg("Switched BIOS and reset Nimbus.");
@@ -969,7 +1328,7 @@ static void osd_handle_lr(int8_t dir)
         } else if (g_osd_cursor == 3u) {
             blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
             g_pn.sasi_name[0] = '\0';
-            osd_set_msg(g_pn.ramdisk_mode ? "RAMDisk reformatted 1x64M." : "RAMDisk reformatted 2x32M.");
+            osd_set_msg(g_pn.ramdisk_mode ? "RAMDisk set 1x64M." : "RAMDisk set 2x32M.");
         } else if (g_osd_cursor == 4u) {
             g_pn.fpu_en ^= 1u; nmb_apply_ctrl();
             osd_set_msg(g_pn.fpu_en ? "8087 FPU enabled." : "8087 FPU disabled.");
@@ -997,6 +1356,17 @@ static void osd_handle_lr(int8_t dir)
     } else if (g_osd_page == OSD_PAGE_CPU_MON) {
         g_mon_preset = (uint8_t)(((int)g_mon_preset + dir + 5) % 5);
         g_mon_addr = k_mon_presets[g_mon_preset];
+    } else if (g_osd_page == OSD_PAGE_FM && dir > 0) {
+        uint16_t hdr = 3u;
+        uint16_t base = (uint16_t)(hdr + (g_dir_depth > 0u ? 1u : 0u));
+        if (g_osd_cursor >= base && (uint16_t)(g_osd_cursor - base) < g_dir_count) {
+            g_act_ent     = g_dir_ents[g_osd_cursor - base];
+            g_act_src_dev = g_browse_dev;
+            g_act_src_dir = g_dir_stack[g_dir_depth];
+            g_act_src_vol = g_browse_vol;
+            g_osd_page    = OSD_PAGE_FM_ACTION;
+            g_osd_cursor  = 0u;
+        }
     }
 }
 
@@ -1006,69 +1376,178 @@ static void osd_handle_enter(void)
     if (g_osd_page == OSD_PAGE_MAIN) {
         switch (g_osd_cursor) {
             case 0u: g_osd_page = OSD_PAGE_DISKS; g_osd_cursor = 0u; break;
-            case 1u: g_osd_page = OSD_PAGE_AUDIO; g_osd_cursor = 0u; break;
-            case 2u: g_osd_page = OSD_PAGE_SETTINGS; g_osd_cursor = 0u; break;
-            case 3u: rtc_load_from_hw(); g_osd_page = OSD_PAGE_RTC_NVRAM; g_osd_cursor = 0u; break;
-            case 4u: g_osd_page = OSD_PAGE_CPU_MON; g_osd_cursor = 0u; g_last_mon_us = SYS_TIME_LO; break;
-            case 5u: browse_open(BROWSE_TGT_VIEW); break;
-            case 6u: g_osd_page = OSD_PAGE_NET_INFO; g_osd_cursor = 0u; break;
-            case 7u: spi_save_nvram_and_cfg(); osd_set_msg("Saved PNCF v2 config and NVRAM."); break;
-            case 8u: nmb_reset_pulse(); osd_set_msg("Nimbus PC-186 reset."); break;
+            case 1u: browse_open(BROWSE_TGT_DRVA, 1u); break;
+            case 2u: g_osd_page = OSD_PAGE_FORMAT; g_osd_cursor = 0u; break;
+            case 3u: g_osd_page = OSD_PAGE_AUDIO; g_osd_cursor = 0u; break;
+            case 4u: g_osd_page = OSD_PAGE_SETTINGS; g_osd_cursor = 0u; break;
+            case 5u: rtc_load_from_hw(); g_osd_page = OSD_PAGE_RTC_NVRAM; g_osd_cursor = 0u; break;
+            case 6u: g_osd_page = OSD_PAGE_CPU_MON; g_osd_cursor = 0u; g_last_mon_us = SYS_TIME_LO; break;
+            case 7u: g_osd_page = OSD_PAGE_NET_INFO; g_osd_cursor = 0u; break;
+            case 8u: spi_save_nvram_and_cfg(); osd_set_msg("Saved PNCF v2 config and NVRAM."); break;
+            case 9u: blk_flush_all(); nmb_reset_pulse(); osd_set_msg("Flushed and reset Nimbus."); break;
             default: break;
         }
     } else if (g_osd_page == OSD_PAGE_DISKS) {
         switch (g_osd_cursor) {
-            case 0u: browse_open(BROWSE_TGT_DRVA); break;
-            case 1u: blk_eject_floppy(0u); osd_set_msg("Drive A ejected."); break;
+            case 0u: browse_open(BROWSE_TGT_DRVA, 0u); break;
+            case 1u: blk_eject_floppy(0u); osd_set_msg("Drive A flushed and ejected."); break;
             case 2u: g_pn.drv_wp[0] ^= 1u; nmb_apply_ctrl(); osd_set_msg(g_pn.drv_wp[0] ? "Drive A WP ON." : "Drive A WP OFF."); break;
             case 3u: blk_create_blank_floppy(0u); osd_set_msg("Created blank 720K FAT12 on A:."); break;
-            case 4u: browse_open(BROWSE_TGT_DRVB); break;
-            case 5u: blk_eject_floppy(1u); osd_set_msg("Drive B ejected."); break;
-            case 6u: g_pn.drv_wp[1] ^= 1u; nmb_apply_ctrl(); osd_set_msg(g_pn.drv_wp[1] ? "Drive B WP ON." : "Drive B WP OFF."); break;
-            case 7u: blk_create_blank_floppy(1u); osd_set_msg("Created blank 720K FAT12 on B:."); break;
-            case 8u: browse_open(BROWSE_TGT_SASI); break;
+            case 4u:
+                if (!g_pn.drv_present[0]) osd_set_msg("Drive A is empty.");
+                else open_text_input(TXT_SAVE_A, OSD_PAGE_DISKS, "Save Drive A As .IMG", "8.3 filename (root of SD/USB):", g_pn.drv_a_name[0] ? g_pn.drv_a_name : "DRVA.IMG", 12u);
+                break;
+            case 5u: browse_open(BROWSE_TGT_DRVB, 0u); break;
+            case 6u: blk_eject_floppy(1u); osd_set_msg("Drive B flushed and ejected."); break;
+            case 7u: g_pn.drv_wp[1] ^= 1u; nmb_apply_ctrl(); osd_set_msg(g_pn.drv_wp[1] ? "Drive B WP ON." : "Drive B WP OFF."); break;
+            case 8u: blk_create_blank_floppy(1u); osd_set_msg("Created blank 720K FAT12 on B:."); break;
             case 9u:
+                if (!g_pn.drv_present[1]) osd_set_msg("Drive B is empty.");
+                else open_text_input(TXT_SAVE_B, OSD_PAGE_DISKS, "Save Drive B As .IMG", "8.3 filename (root of SD/USB):", g_pn.drv_b_name[0] ? g_pn.drv_b_name : "DRVB.IMG", 12u);
+                break;
+            case 10u: browse_open(BROWSE_TGT_SASI, 0u); break;
+            case 11u:
                 blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
                 g_pn.sasi_name[0] = '\0';
                 osd_set_msg(g_pn.ramdisk_mode ? "RAMDisk set 1x64M." : "RAMDisk set 2x32M.");
                 break;
-            case 10u: browse_open(BROWSE_TGT_BIOS); break;
+            case 12u: browse_open(BROWSE_TGT_BIOS, 0u); break;
+            case 13u:
+                blk_flush_all();
+                osd_set_msg("All dirty disks flushed.");
+                break;
             default: break;
         }
-    } else if (g_osd_page == OSD_PAGE_BROWSE) {
+    } else if (g_osd_page == OSD_PAGE_BROWSE || g_osd_page == OSD_PAGE_FM) {
+        uint16_t hdr = g_browse_fm ? 3u : 2u;
         if (g_osd_cursor == 0u) {
             g_browse_dev = (g_browse_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
-            g_dir_depth = 0u;
-            g_dir_stack[0] = 0u;
-            g_dir_names[0][0] = '/'; g_dir_names[0][1] = '\0';
+            g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", 13u);
             g_osd_cursor = 0u; g_osd_scroll = 0u;
             browse_refresh();
         } else if (g_osd_cursor == 1u) {
-            if (g_browse_dev == FAT_DEV_SD)
-                sd_card_rescan();
+            if (g_browse_dev == FAT_DEV_SD) sd_card_rescan();
             browse_refresh();
             if (g_browse_ok) osd_set_msg("Rescanned media.");
-        } else if (g_dir_depth > 0u && g_osd_cursor == 2u) {
-            --g_dir_depth;
-            g_osd_cursor = 0u; g_osd_scroll = 0u;
+        } else if (g_browse_fm && g_osd_cursor == 2u) {
+            if (!g_browse_ok) osd_set_msg("No mounted FAT volume.");
+            else open_text_input(TXT_MKDIR, OSD_PAGE_FM, "New Folder", "Enter 8.3 folder name:", "", 11u);
+        } else if (g_dir_depth > 0u && g_osd_cursor == hdr) {
+            --g_dir_depth; g_osd_cursor = 0u; g_osd_scroll = 0u;
             browse_refresh();
         } else {
-            uint16_t ei = (uint16_t)(g_osd_cursor - 2u - (g_dir_depth > 0u ? 1u : 0u));
+            uint16_t ei = (uint16_t)(g_osd_cursor - hdr - (g_dir_depth > 0u ? 1u : 0u));
             if (ei < g_dir_count) {
                 const fat_dirent_t *ent = &g_dir_ents[ei];
                 if (ent->attr & 0x10u) {
                     if (g_dir_depth + 1u < BROWSE_MAX_DEPTH) {
                         ++g_dir_depth;
                         g_dir_stack[g_dir_depth] = ent->first_clus;
-                        for (int k = 0; k < 13; ++k) g_dir_names[g_dir_depth][k] = ent->name[k];
+                        str_cp(g_dir_names[g_dir_depth], ent->name, 13u);
                         g_osd_cursor = 0u; g_osd_scroll = 0u;
                         browse_refresh();
                     }
+                } else if (g_browse_fm) {
+                    g_act_ent     = *ent;
+                    g_act_src_dev = g_browse_dev;
+                    g_act_src_dir = g_dir_stack[g_dir_depth];
+                    g_act_src_vol = g_browse_vol;
+                    g_osd_page    = OSD_PAGE_FM_ACTION;
+                    g_osd_cursor  = 0u;
                 } else {
-                    browse_mount_entry(ent);
+                    mount_entry_to_slot(&g_browse_vol, g_browse_dev, ent, g_browse_tgt);
                 }
             }
         }
+    } else if (g_osd_page == OSD_PAGE_FM_ACTION) {
+        if (g_act_ent.attr & 0x10u) {
+            if (g_osd_cursor == 0u) {
+                if (g_dir_depth + 1u < BROWSE_MAX_DEPTH) {
+                    ++g_dir_depth;
+                    g_dir_stack[g_dir_depth] = g_act_ent.first_clus;
+                    str_cp(g_dir_names[g_dir_depth], g_act_ent.name, 13u);
+                    g_osd_cursor = 0u; g_osd_scroll = 0u;
+                    browse_refresh();
+                }
+                g_osd_page = OSD_PAGE_FM;
+            } else if (g_osd_cursor == 1u) {
+                open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename Folder", "New 8.3 name:", g_act_ent.name, 11u);
+            } else if (g_osd_cursor == 2u) {
+                open_confirm(CFM_DELETE, OSD_PAGE_FM_ACTION, "Delete empty folder?", g_act_ent.name);
+            }
+        } else {
+            switch (g_osd_cursor) {
+                case 0u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_DRVA); break;
+                case 1u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_DRVB); break;
+                case 2u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_SASI); break;
+                case 3u: mount_entry_to_slot(&g_act_src_vol, g_act_src_dev, &g_act_ent, BROWSE_TGT_BIOS); break;
+                case 4u: open_text_input(TXT_RENAME, OSD_PAGE_FM_ACTION, "Rename File", "New 8.3 name:", g_act_ent.name, 12u); break;
+                case 5u:
+                case 6u:
+                    g_dst_dev = (g_osd_cursor == 5u)
+                                ? ((g_act_src_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD)
+                                : g_act_src_dev;
+                    g_dst_depth = 0u; g_dst_stack[0] = 0u; str_cp(g_dst_names[0], "/", 13u);
+                    g_osd_cursor = 0u; g_osd_scroll = 0u;
+                    dst_refresh();
+                    if (g_dst_ok) g_osd_page = OSD_PAGE_FM_DEST;
+                    break;
+                case 7u:
+                    open_confirm(CFM_DELETE, OSD_PAGE_FM_ACTION, "Delete file permanently?", g_act_ent.name);
+                    break;
+                default: break;
+            }
+        }
+    } else if (g_osd_page == OSD_PAGE_FM_DEST) {
+        if (g_osd_cursor == 0u) {
+            osd_draw_chrome("Copying File...", g_act_ent.name, "Please wait...");
+            int rc = fat_copy_file(&g_act_src_vol, &g_act_ent, &g_dst_vol,
+                                   g_dst_stack[g_dst_depth], g_act_ent.name, osd_progress_cb);
+            osd_set_msg(rc == 0 ? "Copy complete." : "Copy failed.");
+            browse_refresh();
+            g_osd_page = OSD_PAGE_FM;
+            g_osd_cursor = 0u;
+        } else if (g_dst_depth > 0u && g_osd_cursor == 1u) {
+            --g_dst_depth; g_osd_cursor = 0u; g_osd_scroll = 0u;
+            dst_refresh();
+        } else {
+            uint16_t want = (uint16_t)(g_osd_cursor - 1u - (g_dst_depth > 0u ? 1u : 0u));
+            uint16_t seen = 0u;
+            for (uint16_t di = 0u; di < g_dst_count; ++di) {
+                if (g_dst_ents[di].attr & 0x10u) {
+                    if (seen == want && g_dst_depth + 1u < BROWSE_MAX_DEPTH) {
+                        ++g_dst_depth;
+                        g_dst_stack[g_dst_depth] = g_dst_ents[di].first_clus;
+                        str_cp(g_dst_names[g_dst_depth], g_dst_ents[di].name, 13u);
+                        g_osd_cursor = 0u; g_osd_scroll = 0u;
+                        dst_refresh();
+                        break;
+                    }
+                    ++seen;
+                }
+            }
+        }
+    } else if (g_osd_page == OSD_PAGE_FORMAT) {
+        if (g_osd_cursor <= 3u) {
+            g_fmt_dev   = (g_osd_cursor < 2u) ? FAT_DEV_SD : FAT_DEV_USB;
+            g_fmt_fat32 = ((g_osd_cursor & 1u) == 0u) ? 1u : 0u;
+            if ((g_fmt_dev == FAT_DEV_SD && !g_pn.sd_ok) ||
+                (g_fmt_dev == FAT_DEV_USB && !g_pn.usb_msc_ok)) {
+                osd_set_msg("Selected storage device not ready.");
+            } else {
+                open_text_input(TXT_FMT_LABEL, OSD_PAGE_FORMAT,
+                                "Volume Label", "Enter label (max 11 chars):", "NIMBUS", 11u);
+            }
+        } else if (g_osd_cursor == 4u) {
+            blk_ramdisk_format_all();
+            g_pn.sasi_name[0] = '\0';
+            osd_set_msg("SASI RAMDisk reformatted.");
+        } else if (g_osd_cursor == 5u) {
+            sd_card_rescan();
+            osd_set_msg(g_pn.sd_ok ? "MicroSD ready." : "No MicroSD detected.");
+        }
+    } else if (g_osd_page == OSD_PAGE_CONFIRM) {
+        osd_submit_confirm();
     } else if (g_osd_page == OSD_PAGE_AUDIO) {
         if (g_osd_cursor == 0u || g_osd_cursor == 1u) {
             audio_toggle_mute();
@@ -1085,17 +1564,10 @@ static void osd_handle_enter(void)
             osd_handle_lr(1);
         }
     } else if (g_osd_page == OSD_PAGE_RTC_NVRAM) {
-        if (g_osd_cursor < 6u) {
-            osd_handle_lr(1);
-        } else if (g_osd_cursor == 6u) {
-            rtc_apply_to_hw();
-        } else if (g_osd_cursor == 7u) {
-            spi_reset_nvram_defaults();
-            osd_set_msg("NVRAM reset to defaults.");
-        } else if (g_osd_cursor == 8u) {
-            spi_save_nvram_and_cfg();
-            osd_set_msg("Saved NVRAM to flash.");
-        }
+        if (g_osd_cursor < 6u) osd_handle_lr(1);
+        else if (g_osd_cursor == 6u) rtc_apply_to_hw();
+        else if (g_osd_cursor == 7u) { spi_reset_nvram_defaults(); osd_set_msg("NVRAM reset to defaults."); }
+        else if (g_osd_cursor == 8u) { spi_save_nvram_and_cfg(); osd_set_msg("Saved NVRAM to flash."); }
     } else if (g_osd_page == OSD_PAGE_NET_INFO) {
         osd_go_back();
     }
@@ -1104,6 +1576,19 @@ static void osd_handle_enter(void)
 /* ------------------------------------------------------------------------- */
 /* Scancode / HID / UART handling                                             */
 /* ------------------------------------------------------------------------- */
+static char hid_usage_to_input_char(uint8_t usage, uint8_t shift)
+{
+    if (usage >= 0x04u && usage <= 0x1Du)
+        return (char)('A' + (usage - 0x04u));
+    if (usage >= 0x1Eu && usage <= 0x26u)
+        return (char)('1' + (usage - 0x1Eu));
+    if (usage == 0x27u) return '0';
+    if (usage == 0x2Du) return shift ? '_' : '-';
+    if (usage == 0x37u) return '.';
+    if (usage == 0x2Cu) return ' ';
+    return 0;
+}
+
 static uint8_t ascii_to_xt(uint8_t c, uint8_t *need_shift)
 {
     static const uint8_t alpha[26] = {
@@ -1159,14 +1644,11 @@ static uint8_t ascii_to_xt(uint8_t c, uint8_t *need_shift)
 
 static void kvm_inject_xt(uint8_t xt, uint8_t need_shift)
 {
-    if (!xt)
-        return;
-    if (need_shift)
-        NMB_KBD_PUSH = 0x2Au;
+    if (!xt) return;
+    if (need_shift) NMB_KBD_PUSH = 0x2Au;
     NMB_KBD_PUSH = xt;
     NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
-    if (need_shift)
-        NMB_KBD_PUSH = 0xAAu;
+    if (need_shift) NMB_KBD_PUSH = 0xAAu;
 }
 
 uint8_t hid_usage_to_xt(uint8_t usage)
@@ -1179,10 +1661,8 @@ uint8_t hid_usage_to_xt(uint8_t usage)
         0x1C,0x01,0x0E,0x0F,0x39,0x0C,0x0D,0x1A,0x1B,0x2B,
         0x2B,0x27,0x28,0x29,0x33,0x34,0x35,0x3A
     };
-    if (usage < 58u)
-        return lut_main[usage];
-    if (usage >= 0x3Au && usage <= 0x43u)
-        return (uint8_t)(0x3Bu + (usage - 0x3Au));
+    if (usage < 58u) return lut_main[usage];
+    if (usage >= 0x3Au && usage <= 0x43u) return (uint8_t)(0x3Bu + (usage - 0x3Au));
     switch (usage) {
         case 0x49u: return 0x52u;
         case 0x4Au: return 0x47u;
@@ -1226,8 +1706,7 @@ uint8_t hid_usage_to_xt(uint8_t usage)
 static void kvm_held_add(uint8_t xt)
 {
     for (uint8_t i = 0u; i < g_kvm_held_cnt; ++i) {
-        if (g_kvm_held[i] == xt)
-            return;
+        if (g_kvm_held[i] == xt) return;
     }
     if (g_kvm_held_cnt < KVM_HELD_MAX)
         g_kvm_held[g_kvm_held_cnt++] = xt;
@@ -1268,21 +1747,20 @@ uint8_t kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod)
     uint8_t shift = (mod & 0x22u) ? 1u : 0u;
 
     /* Global audio hotkeys (work with or without OSD open) */
-    if (usage == 0x7Fu || (shift && usage == 0x43u)) { /* Mute / Shift+F10 */
+    if (usage == 0x7Fu || (shift && usage == 0x43u)) {
         if (down) { audio_toggle_mute(); if (g_pn.osd_visible) kvm_osd_redraw(); }
         return 1u;
     }
-    if (usage == 0x81u || (shift && usage == 0x44u)) { /* VolDn / Shift+F11 */
+    if (usage == 0x81u || (shift && usage == 0x44u)) {
         if (down) { audio_step(1); if (g_pn.osd_visible) kvm_osd_redraw(); }
         return 1u;
     }
-    if (usage == 0x80u || (shift && usage == 0x45u)) { /* VolUp / Shift+F12 */
+    if (usage == 0x80u || (shift && usage == 0x45u)) {
         if (down) { audio_step(-1); if (g_pn.osd_visible) kvm_osd_redraw(); }
         return 1u;
     }
-    if (usage == 0x45u) { /* Unshifted F12 always toggles OSD */
-        if (down)
-            kvm_osd_exec_cmd('m');
+    if (usage == 0x45u) {
+        if (down) kvm_osd_exec_cmd('m');
         return 1u;
     }
 
@@ -1290,114 +1768,101 @@ uint8_t kvm_osd_handle_hid_key(uint8_t usage, uint8_t down, uint8_t mod)
         return 0u;
 
     if (down) {
+        /* Modal text input captures ASCII directly */
+        if (g_osd_page == OSD_PAGE_TEXT_INPUT) {
+            if (usage == 0x29u) {
+                osd_go_back();
+            } else if (usage == 0x28u || usage == 0x58u) {
+                osd_submit_text();
+            } else if (usage == 0x2Au && g_txt_len > 0u) {
+                g_txt_buf[--g_txt_len] = '\0';
+            } else if (g_txt_len < g_txt_max_len) {
+                char ch = hid_usage_to_input_char(usage, shift);
+                if (ch != 0) {
+                    g_txt_buf[g_txt_len++] = ch;
+                    g_txt_buf[g_txt_len] = '\0';
+                }
+            }
+            if (g_pn.osd_visible) kvm_osd_redraw();
+            return 1u;
+        }
+
         uint8_t count = page_item_count();
         switch (usage) {
-            case 0x29u: /* ESC */
-                osd_go_back();
+            case 0x29u: osd_go_back(); break;
+            case 0x52u:
+                if (g_osd_page == OSD_PAGE_CPU_MON) { if (g_mon_addr >= 0x80u) g_mon_addr -= 0x80u; }
+                else if (count > 0u) g_osd_cursor = (uint8_t)((g_osd_cursor + count - 1u) % count);
                 break;
-            case 0x52u: /* UP */
-                if (g_osd_page == OSD_PAGE_CPU_MON) {
-                    if (g_mon_addr >= 0x80u) g_mon_addr -= 0x80u;
-                } else if (count > 0u) {
-                    g_osd_cursor = (uint8_t)((g_osd_cursor + count - 1u) % count);
-                }
+            case 0x51u:
+                if (g_osd_page == OSD_PAGE_CPU_MON) { if (g_mon_addr + 0x100u < 0x190000u) g_mon_addr += 0x80u; }
+                else if (count > 0u) g_osd_cursor = (uint8_t)((g_osd_cursor + 1u) % count);
                 break;
-            case 0x51u: /* DOWN */
-                if (g_osd_page == OSD_PAGE_CPU_MON) {
-                    if (g_mon_addr + 0x100u < 0x190000u) g_mon_addr += 0x80u;
-                } else if (count > 0u) {
-                    g_osd_cursor = (uint8_t)((g_osd_cursor + 1u) % count);
-                }
+            case 0x4Bu:
+                if (g_osd_page == OSD_PAGE_CPU_MON) g_mon_addr = (g_mon_addr >= 0x1000u) ? (g_mon_addr - 0x1000u) : 0u;
+                else g_osd_cursor = (g_osd_cursor >= 8u) ? (uint8_t)(g_osd_cursor - 8u) : 0u;
                 break;
-            case 0x4Bu: /* PGUP */
-                if (g_osd_page == OSD_PAGE_CPU_MON) {
-                    g_mon_addr = (g_mon_addr >= 0x1000u) ? (g_mon_addr - 0x1000u) : 0u;
-                } else {
-                    g_osd_cursor = (g_osd_cursor >= 8u) ? (uint8_t)(g_osd_cursor - 8u) : 0u;
-                }
+            case 0x4Eu:
+                if (g_osd_page == OSD_PAGE_CPU_MON) { if (g_mon_addr + 0x1000u < 0x18FF00u) g_mon_addr += 0x1000u; }
+                else if (count > 0u) { uint8_t n = (uint8_t)(g_osd_cursor + 8u); g_osd_cursor = (n < count) ? n : (uint8_t)(count - 1u); }
                 break;
-            case 0x4Eu: /* PGDN */
-                if (g_osd_page == OSD_PAGE_CPU_MON) {
-                    if (g_mon_addr + 0x1000u < 0x18FF00u) g_mon_addr += 0x1000u;
-                } else if (count > 0u) {
-                    uint8_t n = (uint8_t)(g_osd_cursor + 8u);
-                    g_osd_cursor = (n < count) ? n : (uint8_t)(count - 1u);
-                }
-                break;
-            case 0x4Au: /* HOME */
+            case 0x4Au:
                 if (g_osd_page == OSD_PAGE_CPU_MON) g_mon_addr = 0u;
                 else g_osd_cursor = 0u;
                 break;
-            case 0x4Du: /* END */
+            case 0x4Du:
                 if (g_osd_page == OSD_PAGE_CPU_MON) g_mon_addr = 0x180000u;
                 else if (count > 0u) g_osd_cursor = (uint8_t)(count - 1u);
                 break;
-            case 0x50u: /* LEFT */
-                osd_handle_lr(-1);
-                break;
-            case 0x4Fu: /* RIGHT */
+            case 0x50u: osd_handle_lr(-1); break;
+            case 0x4Fu:
+            case 0x2Cu: /* Right / Space triggers action on FM dirs */
                 osd_handle_lr(1);
                 break;
-            case 0x28u: /* ENTER */
-            case 0x58u: /* KP_ENTER */
-                osd_handle_enter();
-                break;
+            case 0x28u:
+            case 0x58u: osd_handle_enter(); break;
             case 0x2Bu: /* TAB */
-                if (g_osd_page == OSD_PAGE_BROWSE) {
+                if (g_osd_page == OSD_PAGE_BROWSE || g_osd_page == OSD_PAGE_FM) {
                     g_browse_dev = (g_browse_dev == FAT_DEV_SD) ? FAT_DEV_USB : FAT_DEV_SD;
-                    g_dir_depth = 0u;
-                    g_dir_stack[0] = 0u;
-                    g_dir_names[0][0] = '/'; g_dir_names[0][1] = '\0';
+                    g_dir_depth = 0u; g_dir_stack[0] = 0u; str_cp(g_dir_names[0], "/", 13u);
                     g_osd_cursor = 0u; g_osd_scroll = 0u;
                     browse_refresh();
                 }
                 break;
-            case 0x10u: kvm_osd_exec_cmd('m'); return 1u; /* M closes OSD */
+            case 0x10u: kvm_osd_exec_cmd('m'); return 1u;
             default:    break;
         }
-        if (g_pn.osd_visible)
-            kvm_osd_redraw();
+        if (g_pn.osd_visible) kvm_osd_redraw();
     }
     return 1u;
 }
 
 static void kvm_dispatch_packet(const uint8_t pkt[7])
 {
-    uint8_t type = pkt[1];
-    uint8_t d0   = pkt[2];
-    uint8_t d1   = pkt[3];
-    uint8_t d2   = pkt[4];
-    uint8_t d3   = pkt[5];
+    uint8_t type = pkt[1], d0 = pkt[2], d1 = pkt[3], d2 = pkt[4], d3 = pkt[5];
 
     if (type == UART_KVM_PKT_ABS) {
-        uint16_t x   = (uint16_t)(((uint16_t)d0 << 8) | d1);
-        uint16_t y   = (uint16_t)(((uint16_t)(d2 & 0x7Fu) << 8) | d3);
+        uint16_t x = (uint16_t)(((uint16_t)d0 << 8) | d1);
+        uint16_t y = (uint16_t)(((uint16_t)(d2 & 0x7Fu) << 8) | d3);
         uint8_t  btn = (uint8_t)((d2 >> 7) & 1u);
-        int16_t  nx  = (int16_t)(x >> 1);
-        int16_t  ny  = (int16_t)((y >= 12u ? (uint16_t)(y - 12u) : 0u) >> 2);
+        int16_t  nx = (int16_t)(x >> 1);
+        int16_t  ny = (int16_t)((y >= 12u ? (uint16_t)(y - 12u) : 0u) >> 2);
         if (nx > 639) nx = 639;
         if (ny > 249) ny = 249;
         if (!g_kvm_abs_valid) {
-            g_kvm_last_nx = nx;
-            g_kvm_last_ny = ny;
-            g_kvm_abs_valid = 1u;
+            g_kvm_last_nx = nx; g_kvm_last_ny = ny; g_kvm_abs_valid = 1u;
             kvm_emit_mouse(0, 0, btn);
             return;
         }
         int32_t dx = (int32_t)nx - (int32_t)g_kvm_last_nx;
         int32_t dy = (int32_t)ny - (int32_t)g_kvm_last_ny;
-        g_kvm_last_nx = nx;
-        g_kvm_last_ny = ny;
-        if (dx == 0 && dy == 0) {
-            kvm_emit_mouse(0, 0, btn);
-            return;
-        }
+        g_kvm_last_nx = nx; g_kvm_last_ny = ny;
+        if (dx == 0 && dy == 0) { kvm_emit_mouse(0, 0, btn); return; }
         while (dx != 0 || dy != 0) {
             int8_t cx = (dx > 127) ? 127 : (dx < -127) ? -127 : (int8_t)dx;
             int8_t cy = (dy > 127) ? 127 : (dy < -127) ? -127 : (int8_t)dy;
             kvm_emit_mouse(cx, cy, btn);
-            dx -= cx;
-            dy -= cy;
+            dx -= cx; dy -= cy;
         }
         return;
     }
@@ -1408,30 +1873,18 @@ static void kvm_dispatch_packet(const uint8_t pkt[7])
     }
 
     if (type == UART_KVM_PKT_KEY) {
-        uint8_t usage = d0;
-        uint8_t down  = (uint8_t)(d1 & 1u);
-        if (kvm_osd_handle_hid_key(usage, down, 0u))
-            return;
+        uint8_t usage = d0, down = (uint8_t)(d1 & 1u);
+        if (kvm_osd_handle_hid_key(usage, down, 0u)) return;
         uint8_t xt = hid_usage_to_xt(usage);
-        if (!xt)
-            return;
-        if (down) {
-            kvm_held_add(xt);
-            NMB_KBD_PUSH = xt;
-        } else {
-            kvm_held_remove(xt);
-            NMB_KBD_PUSH = (uint32_t)(xt | 0x80u);
-        }
+        if (!xt) return;
+        if (down) { kvm_held_add(xt); NMB_KBD_PUSH = xt; }
+        else { kvm_held_remove(xt); NMB_KBD_PUSH = (uint32_t)(xt | 0x80u); }
         return;
     }
 
     if (type == UART_KVM_PKT_CTRL) {
-        if (d0 == UART_KVM_CTRL_REL) {
-            kvm_release_all();
-        } else if (d0 == UART_KVM_CTRL_PWR) {
-            nmb_reset_pulse();
-            uart_puts("[KVM] Reset\n");
-        }
+        if (d0 == UART_KVM_CTRL_REL) kvm_release_all();
+        else if (d0 == UART_KVM_CTRL_PWR) { blk_flush_all(); nmb_reset_pulse(); uart_puts("[KVM] Reset\n"); }
     }
 }
 
@@ -1442,8 +1895,7 @@ static void kvm_osd_exec_cmd(uint8_t c)
         if (g_pn.osd_visible) {
             kvm_release_all();
             g_osd_page = OSD_PAGE_MAIN;
-            g_osd_cursor = 0u;
-            g_osd_scroll = 0u;
+            g_osd_cursor = 0u; g_osd_scroll = 0u;
             osd_set_msg("");
         }
         nmb_apply_ctrl();
@@ -1451,56 +1903,46 @@ static void kvm_osd_exec_cmd(uint8_t c)
         uart_puts(g_pn.osd_visible ? "[OSD] ON\n" : "[OSD] OFF\n");
     } else if (c == '1' || c == '2' || c == '3') {
         uint8_t slot = (uint8_t)(c - '1');
+        blk_flush_all();
         if (spi_load_bios_slot(slot) == 0) {
             nmb_reset_pulse();
             kvm_osd_redraw();
         }
     } else if (c == 't') {
-        g_pn.pace_8mhz ^= 1u;
-        nmb_apply_ctrl();
-        kvm_osd_redraw();
+        g_pn.pace_8mhz ^= 1u; nmb_apply_ctrl(); kvm_osd_redraw();
         uart_puts(g_pn.pace_8mhz ? "[CPU] 8MHz\n" : "[CPU] Turbo\n");
     } else if (c == 'd') {
-        blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
-        kvm_osd_redraw();
+        blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u); kvm_osd_redraw();
         uart_puts(g_pn.ramdisk_mode ? "[DSK] 1x64M\n" : "[DSK] 2x32M\n");
     } else if (c == 'f') {
-        g_pn.fpu_en ^= 1u;
-        nmb_apply_ctrl();
-        kvm_osd_redraw();
+        g_pn.fpu_en ^= 1u; nmb_apply_ctrl(); kvm_osd_redraw();
         uart_puts(g_pn.fpu_en ? "[FPU] ON\n" : "[FPU] OFF\n");
     } else if (c == 'u') {
-        g_pn.util_en ^= 1u;
-        nmb_apply_ctrl();
-        kvm_osd_redraw();
+        g_pn.util_en ^= 1u; nmb_apply_ctrl(); kvm_osd_redraw();
         uart_puts(g_pn.util_en ? "[UTIL] ON\n" : "[UTIL] OFF\n");
     } else if (c == 's') {
         spi_save_nvram_and_cfg();
+    } else if (c == 'w') {
+        blk_flush_all();
+        uart_puts("[WB] Flushed all\n");
     } else if (c == 'r') {
+        blk_flush_all();
         nmb_reset_pulse();
         uart_puts("[CPU] Reset\n");
     } else if (c == '+') {
-        audio_step(-1);
-        kvm_osd_redraw();
+        audio_step(-1); kvm_osd_redraw();
     } else if (c == '-') {
-        audio_step(1);
-        kvm_osd_redraw();
+        audio_step(1); kvm_osd_redraw();
     } else if (c == 'a') {
-        audio_toggle_mute();
-        kvm_osd_redraw();
+        audio_toggle_mute(); kvm_osd_redraw();
     } else if (c == '~') {
         kvm_inject_xt(0x29u, 1u);
     } else if (c == '?') {
-        uart_puts("[STAT] CS:IP=0x");
-        uart_puthex(NMB_DBG_CSIP);
-        uart_puts(" IP=");
-        uart_put_ip(g_pn.ip);
-        uart_puts(" DRV_A=");
-        uart_putc(g_pn.drv_present[0] ? '1' : '0');
-        uart_puts(" BIOS=");
-        uart_putc((char)('0' + g_pn.bios_slot));
-        uart_puts(" VOL=");
-        uart_putc(g_pn.audio_mute ? 'M' : (char)('0' + ((16u - g_pn.audio_atten) >> 1)));
+        uart_puts("[STAT] CS:IP=0x"); uart_puthex(NMB_DBG_CSIP);
+        uart_puts(" IP="); uart_put_ip(g_pn.ip);
+        uart_puts(" DRV_A="); uart_putc(g_pn.drv_present[0] ? '1' : '0');
+        uart_puts(" BIOS="); uart_putc((char)('0' + g_pn.bios_slot));
+        uart_puts(" VOL="); uart_putc(g_pn.audio_mute ? 'M' : (char)('0' + ((16u - g_pn.audio_atten) >> 1)));
         uart_puts("\n");
     }
 }
@@ -1508,16 +1950,11 @@ static void kvm_osd_exec_cmd(uint8_t c)
 static void kvm_handle_ascii(uint8_t c)
 {
     if (!g_uart_esc) {
-        if (c == '~') {
-            g_uart_esc = 1u;
-            return;
-        }
+        if (c == '~') { g_uart_esc = 1u; return; }
         uint8_t need_shift = 0u;
-        uint8_t xt = ascii_to_xt(c, &need_shift);
-        kvm_inject_xt(xt, need_shift);
+        kvm_inject_xt(ascii_to_xt(c, &need_shift), need_shift);
         return;
     }
-
     g_uart_esc = 0u;
     kvm_osd_exec_cmd(c);
 }
@@ -1534,45 +1971,30 @@ void kvm_osd_poll(void)
 
     for (uint8_t n = 0u; n < 64u; ++n) {
         int ch = uart_getc_nb();
-        if (ch < 0)
-            break;
+        if (ch < 0) break;
         uint8_t b = (uint8_t)ch;
 
         if (g_kvm_pos == 0u) {
-            if (b == UART_KVM_SYNC) {
-                g_kvm_buf[0] = b;
-                g_kvm_pos = 1u;
-            } else {
-                kvm_handle_ascii(b);
-            }
+            if (b == UART_KVM_SYNC) { g_kvm_buf[0] = b; g_kvm_pos = 1u; }
+            else kvm_handle_ascii(b);
             continue;
         }
-
         g_kvm_buf[g_kvm_pos++] = b;
-        if (g_kvm_pos < 7u)
-            continue;
+        if (g_kvm_pos < 7u) continue;
 
-        uint8_t chk = (uint8_t)(g_kvm_buf[1] ^ g_kvm_buf[2] ^
-                                g_kvm_buf[3] ^ g_kvm_buf[4] ^ g_kvm_buf[5]);
-        if (chk == g_kvm_buf[6] &&
-            g_kvm_buf[1] >= UART_KVM_PKT_ABS &&
-            g_kvm_buf[1] <= UART_KVM_PKT_CTRL) {
+        uint8_t chk = (uint8_t)(g_kvm_buf[1] ^ g_kvm_buf[2] ^ g_kvm_buf[3] ^ g_kvm_buf[4] ^ g_kvm_buf[5]);
+        if (chk == g_kvm_buf[6] && g_kvm_buf[1] >= UART_KVM_PKT_ABS && g_kvm_buf[1] <= UART_KVM_PKT_CTRL) {
             g_kvm_pos = 0u;
             kvm_dispatch_packet(g_kvm_buf);
             continue;
         }
-
         uint8_t shift = 7u;
         for (uint8_t i = 1u; i < 7u; ++i) {
-            if (g_kvm_buf[i] == UART_KVM_SYNC) {
-                shift = i;
-                break;
-            }
+            if (g_kvm_buf[i] == UART_KVM_SYNC) { shift = i; break; }
         }
         if (shift < 7u) {
             uint8_t rem = (uint8_t)(7u - shift);
-            for (uint8_t i = 0u; i < rem; ++i)
-                g_kvm_buf[i] = g_kvm_buf[i + shift];
+            for (uint8_t i = 0u; i < rem; ++i) g_kvm_buf[i] = g_kvm_buf[i + shift];
             g_kvm_pos = rem;
         } else {
             g_kvm_pos = 0u;
@@ -1581,8 +2003,7 @@ void kvm_osd_poll(void)
 
     for (uint8_t n = 0u; n < 64u; ++n) {
         int ch = console_rx_pop();
-        if (ch < 0)
-            break;
+        if (ch < 0) break;
         kvm_handle_ascii((uint8_t)ch);
     }
 }

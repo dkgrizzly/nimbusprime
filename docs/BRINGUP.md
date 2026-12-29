@@ -61,9 +61,9 @@ Stage-1 bootloader (`fw/boot/boot.c`, `1,916 / 2,048 B`) probes SPI flash via th
 | Offset | Size | File | Contents |
 | :--- | :--- | :--- | :--- |
 | `0x000000` | `~907 KB` | `nimbusprime_tp20k.fs` | GW2A-18C FPGA bitstream (`-f --skip-reset`) |
-| `0x1C0000` | `~51 KB` | `build/pnfw.bin` | `PNFW` 16 B header + `ctrl.bin` (`--external-flash -o 0x1C0000`) |
+| `0x1C0000` | `~84 KB` | `build/pnfw.bin` | `PNFW` 16 B header + `ctrl.bin` (`--external-flash -o 0x1C0000`) |
 | `0x300000` | `~196 KB` | `build/pnrm.bin` | `PNRM` 1..4 × 64 KB RM Nimbus BIOS slots (if present) |
-| `0x380000` | `44 B` | `build/pncf.bin` | `PNCF` default checksummed `ER59256` NVRAM + settings |
+| `0x380000` | `48 B` | `build/pncf.bin` | `PNCF` v2 default checksummed `ER59256` NVRAM + settings (incl. audio atten/mute) |
 
 For fast bitstream iteration once `pnfw.bin` and `pnrm.bin` are already in SPI flash:
 
@@ -114,8 +114,11 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
 - `btn_n[1..4]` (`T3`, `T2`, `D7`, `C7`, `LVCMOS15`): OSD / user trigger (`S1..S4`).
 
 ### Peripherals
-1. **HDMI:** `640×512@60` (`VIDEO_MODE=2`, default), `1280×1024@60` (`VIDEO_MODE=0`), or `1280×720@60` (`VIDEO_MODE=1`) TMDS video + `80×25` OSD overlay.
-2. **Core MicroSD Slot (`SPI`):** Format a card FAT16 or FAT32 and place files in the root directory:
+1. **HDMI & Floating `70×21` OSD (`F12`):** `640×512@60` (`VIDEO_MODE=2`, default), `1280×1024@60` (`VIDEO_MODE=0`), or `1280×720@60` (`VIDEO_MODE=1`) TMDS video + `80×25` OSD overlay.
+   - Toggle OSD with `F12` (HID modifiers are isolated from the Nimbus while the OSD is open). Navigate menus with Arrow keys, `Enter`, `Esc`, `PgUp`/`PgDn`, `Home`/`End`, and `Tab` (with inline ASCII text entry modals for filenames/labels).
+   - **10-Item Main Menu:** Disks (mount/eject/blank 720 KB FAT12/Save As/Flush All), File Manager (SD/USB browse, mkdir, rename, delete, SD↔USB copy with progress bar), Format Media (double-confirmed FAT32/FAT16 MicroSD & USB formatter + SASI RAMDisk reformat), Audio (volume slider & mute), System Settings (`PNCF` v2), RTC (`PCF8573`) & `ER59256` NVRAM editor, 5 Hz CPU Status & DDR3 Hex Monitor, and Network/HW Info.
+   - **Write-Back Cache:** Disk images mounted from MicroSD or USB use sector-level dirty bitmaps in DDR3 with a `1.5 s` lazy idle flush (`4` sectors/poll), synchronous flush before eject/remount/format/reset, manual Flush Now (`~w` over UART/HTTP), and Save As.
+2. **Core MicroSD Slot (`SPI`, `CMD9`/`CMD24`):** Format a card FAT16 or FAT32 (or use the OSD formatter) and place files in the root directory or subdirectories (browsable via the OSD):
    - `DRVA.IMG` (mounted on Floppy `A:`, up to `720 KB`)
    - `DRVB.IMG` (mounted on Floppy `B:`, up to `720 KB`)
    - `SASI.IMG` (streamed into `64 MB` DDR3 SASI RAMDisk)
@@ -131,7 +134,8 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
      python3 tools/nimbusprime_net.py --host <board-ip> put drvA.img build/nimbus_welcome_raw.img
      ```
      (Use static `192.0.2.186` in Verilator simulation.)
-5. **Audio (`PT8211` DAC + `LPA4809` PA):** Outputs 16-bit stereo Nimbus AY-8910 / MSM5205 / sound audio on the Dock 3.5 mm jack (`pa_en` driven high).
+5. **Audio (`PT8211` DAC + `LPA4809` PA):** Outputs 16-bit stereo Nimbus AY-8910 / MSM5205 / sound audio on the Dock 3.5 mm jack with 4-bit hardware attenuation (`NMB_CTRL[15:12]`) and `pa_en = !audio_mute` gating (`NMB_CTRL[11]`). Global hotkeys work even with the OSD closed: `Shift+F10` (Mute), `Shift+F11` (Vol-), `Shift+F12` (Vol+), and USB HID media keys (`0x7F`/`0x80`/`0x81`).
+   - All `~` UART/HTTP commands remain backward-compatible (`~?` help, `~m` mute, `~-`/`~+` volume, `~w` flush all dirty write-back sectors).
 6. **PMODs & RM2 Reservation:** All 4 Dock PMOD headers remain unencumbered, with half of one PMOD (4 I/O pins + `3V3`/`GND`) reserved for an adapted RM2 wireless module.
 
 ## 6. Troubleshooting

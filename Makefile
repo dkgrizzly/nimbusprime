@@ -149,7 +149,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m5-soc test-m6-pack test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m5-soc test-m6-pack test-m7-unit test-m8-fat \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
 	boot-fw ctrl-fw bit-smoke-tp20k bit-tp20k synth-budget-tp20k flash-prep-tp20k flash-sram-tp20k flash-tp20k clean
 
@@ -288,6 +288,11 @@ test-m7-unit: $(BUILD_DIR)
 
 test-m6-pack: ctrl-fw
 	$(PYTHON) tools/test_m6_pack_tp20k.py
+
+test-m8-fat: $(BUILD_DIR)
+	gcc -O2 -Wall -Wextra -Werror -DFAT_FS_HOST_TEST -o $(BUILD_DIR)/test_fat_fs \
+		fw/ctrl/fat_fs.c sim/tests/test_fat_fs.c
+	$(BUILD_DIR)/test_fat_fs
 
 test-m1-bios-boot: $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build -j 4 -DSIMULATION $(VERILATOR_WARNS) \
