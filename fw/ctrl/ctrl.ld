@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus Hazard3 RV32IC Control Plane Linker Script (128 KB Dual-Port BRAM TCM) */
+/* NimbusPrime Hazard3 RV32IC Control Plane Linker Script (444 KB DDR3 XIP Window) */
 
 ENTRY(_start)
 
 MEMORY {
-    TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 128K
+    RAM (rwx) : ORIGIN = 0x80190000, LENGTH = 444K
 }
 
 SECTIONS {
@@ -12,7 +12,7 @@ SECTIONS {
         KEEP(*(.text.start))
         *(.text .text.*)
         *(.rodata .rodata.*)
-    } > TCM
+    } > RAM
 
     __sidata = LOADADDR(.data);
 
@@ -22,7 +22,7 @@ SECTIONS {
         *(.sdata .sdata.*)
         . = ALIGN(4);
         __edata = .;
-    } > TCM
+    } > RAM
 
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start = .;
@@ -31,7 +31,7 @@ SECTIONS {
         *(COMMON)
         . = ALIGN(4);
         __bss_end = .;
-    } > TCM
+    } > RAM
 
-    __stack_top = ORIGIN(TCM) + LENGTH(TCM);
+    __stack_top = 0x801FF000;
 }

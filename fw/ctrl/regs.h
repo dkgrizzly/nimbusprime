@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus Hardware Register & Memory Map Definitions (Hazard3 RV32IMC @ 50 MHz) */
+/* NimbusPrime Hardware Register & Memory Map (Tang Primer 20K Dock, Hazard3 RV32IC @ 25 MHz) */
 
-#ifndef PANONIMBUS_REGS_H
-#define PANONIMBUS_REGS_H
+#ifndef NIMBUSPRIME_REGS_H
+#define NIMBUSPRIME_REGS_H
 
 #include <stdint.h>
 #include <stddef.h>
@@ -18,12 +18,11 @@
 #define SYS_TIME_HI       REG32(SYS_BASE + 0x14u)
 #define SYS_RD_TAP        REG32(SYS_BASE + 0x28u)
 
-#define SYS_ID_G1         0x504E0101u
-#define SYS_ID_G2B        0x504E0201u
-#define SYS_ID_G2C        0x504E0202u
+#define SYS_ID_TP20K      0x4E502001u /* "NP\x20\x01" */
 #define SYS_STAT_MEM_DONE (1u << 1)
+#define UART_BAUD_115200  216u        /* 25.000 MHz / 217 = 115207 baud */
 
-/* GPIO + DDC2 KVM/Debug UART (0x1000_1000) */
+/* GPIO + Debug UART (0x1000_1000) */
 #define GPIO_BASE         0x10001000u
 #define GPIO_OUT          REG32(GPIO_BASE + 0x00u)
 #define GPIO_IN           REG32(GPIO_BASE + 0x04u)
@@ -34,43 +33,26 @@
 #define GPIO_LED_R        (1u << 0)
 #define GPIO_LED_G        (1u << 1)
 #define GPIO_LED_B        (1u << 2)
-#ifdef TARGET_G1
-#define GPIO_USB_RST_N    (1u << 4)
-#define GPIO_UHUB_RST_N   (1u << 5)
-#define GPIO_ETH_RST_N    (1u << 6)
-#else
-#define GPIO_UHUB_RST_N   (1u << 4)
-#endif
+#define GPIO_BTN_N        (1u << 0)
+#define GPIO_SD_CD_N      (1u << 1)
 #define UART_TX_FULL      (1u << 0)
 #define UART_RX_EMPTY     (1u << 2)
 #define UART_RX_VALID     (1u << 8)
 
-/* SPI Flash Master (0x1000_2000) */
+/* Onboard W25Q32 SPI Flash Master (0x1000_2000) & Core MicroSD SPI Master (0x1000_3000) */
 #define SPI_BASE          0x10002000u
 #define SPI_CTRL          REG32(SPI_BASE + 0x00u)
 #define SPI_STAT          REG32(SPI_BASE + 0x04u)
 #define SPI_TX            REG32(SPI_BASE + 0x08u)
 #define SPI_RX            REG32(SPI_BASE + 0x0Cu)
 
-/* Dual I2C Masters: WM8750BL Audio (0x1000_3000) & CH7301C Video (0x1000_4000) */
-#define I2C_AUD_BASE      0x10003000u
-#define I2C_ENC_BASE      0x10004000u
-#define IDT_WORD_REG      REG32(I2C_AUD_BASE + 0x00u)
-#define IDT_STAT_REG      REG32(I2C_AUD_BASE + 0x04u)
-#define IDT_STAT_BUSY     (1u << 0)
-#define IDT_WORD_108M     0x31170Au /* 24.000 MHz -> 108.000 MHz exact (OD=2, VDW=46, RDW=10) */
-#define I2C_DIV_OFF       0x10u
-#define I2C_CMD_OFF       0x14u
-#define I2C_STAT_OFF      0x18u
+#define SD_SPI_BASE       0x10003000u
+#define SD_SPI_CTRL       REG32(SD_SPI_BASE + 0x00u)
+#define SD_SPI_STAT       REG32(SD_SPI_BASE + 0x04u)
+#define SD_SPI_TX         REG32(SD_SPI_BASE + 0x08u)
+#define SD_SPI_RX         REG32(SD_SPI_BASE + 0x0Cu)
 
-#define I2C_CMD_START     (1u << 8)
-#define I2C_CMD_STOP      (2u << 8)
-#define I2C_CMD_WRITE     (3u << 8)
-#define I2C_CMD_READ      (4u << 8)
-#define I2C_STAT_BUSY     (1u << 8)
-#define I2C_STAT_ACKERR   (1u << 9)
-
-/* Marvell 88E1119R Ethernet MAC (0x1000_5000) */
+/* Realtek RTL8201F 10/100 RMII Ethernet MAC (0x1000_5000) */
 #define ETH_BASE          0x10005000u
 #define ETH_CTRL          REG32(ETH_BASE + 0x000u)
 #define ETH_STATUS        REG32(ETH_BASE + 0x004u)
@@ -84,6 +66,7 @@
 #define ETH_CTRL_RX_EN    (1u << 0)
 #define ETH_CTRL_TX_EN    (1u << 1)
 #define ETH_CTRL_GMII     (1u << 4)
+#define ETH_CTRL_RMII_10M (1u << 5)
 #define ETH_CTRL_RST      (1u << 31)
 #define ETH_STAT_RX_AVAIL (1u << 0)
 #define ETH_STAT_TX_READY (1u << 1)
@@ -147,13 +130,11 @@
 #define NMB_RTC_TIME      REG32(NMB_BASE + 0x94u)
 #define NMB_RTC_DATE      REG32(NMB_BASE + 0x98u)
 
-/* 80x32 Hardware OSD BRAM (0x1000_8000) & 64 KB BIOS ROM BRAM (0x1001_0000) */
+/* 80x32 Hardware OSD BRAM (0x1000_8000) */
 #define NMB_OSD_BASE      0x10008000u
 #define NMB_OSD_CELL(c)   REG32(NMB_OSD_BASE + ((uint32_t)(c) << 2))
-#define NMB_ROM_BASE      0x10010000u
-#define NMB_ROM_WORD(w)   REG32(NMB_ROM_BASE + ((uint32_t)(w) << 2))
 
-/* ULPI USB 2.0 Host Controller (0x2000_0000) */
+/* ULPI USB 2.0 Host Controller (0x2000_0000, USB3317) */
 #define USB_BASE          0x20000000u
 #define USB_ID            REG32(USB_BASE + 0x000u)
 #define USB_CTRL          REG32(USB_BASE + 0x004u)
@@ -167,27 +148,14 @@
 #define USB_TX_BUF(w)     REG32(USB_BASE + 0x400u + ((uint32_t)(w) << 2))
 #define USB_RX_BUF(w)     REG32(USB_BASE + 0x800u + ((uint32_t)(w) << 2))
 
-/* External RAM Memory Map (0x8000_0000): 32 MB LPDDR (G1) / 128 MB DDR2 (G2) */
-#define DDR2_BASE         0x80000000u
+/* 128 MB DDR3 Memory Map (0x8000_0000..0x87FF_FFFF) */
+#define DDR3_BASE         0x80000000u
+#define DDR2_BASE         DDR3_BASE
 #define DDR2_NIMBUS_RAM   0x80000000u /* 1.5 MB: Nimbus PC-186 Main RAM */
-#ifdef TARGET_G1
-#define NMB_BIOS_DDR      0x80180000u /* 64 KB: Active Nimbus BIOS ROM (LPDDR XIP via L1) */
+#define NMB_BIOS_DDR      0x80180000u /* 64 KB: Active Nimbus BIOS ROM (DDR3 XIP) */
 #define DDR2_FLOPPY_A     0x80200000u /* 1.0 MB: Drive A: raw 720 KB image */
 #define DDR2_FLOPPY_B     0x80300000u /* 1.0 MB: Drive B: raw 720 KB image */
-#define DDR2_STAGING      0x80400000u /* 4.0 MB: USB/TFTP/HTTP staging */
-#define DDR2_STAGING_MAX  (4u * 1024u * 1024u)
-#define DDR2_RAMDISK      0x80800000u /* 24  MB: SASI RAMDisk (0x8080_0000..0x81FF_FFFF) */
-#define LPDDR_CON_TX_BASE 0x801FE000u /* 4 KB: HTTP console TX ring (between PNFW and cal scratch) */
-#define CON_TX_CAP        4096u
-#define DDR2_SASI_HD      DDR2_RAMDISK
-#define RAMDISK_BYTES     (24u * 1024u * 1024u)
-#define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 49152 sectors */
-#define RAMDISK_LUN_BYTES (12u * 1024u * 1024u)
-#define RAMDISK_LUN32_SEC 24576u /* 12 MB per LUN (2x12 MB default) */
-#else
-#define DDR2_FLOPPY_A     0x80200000u /* 1.0 MB: Drive A: raw 720 KB image */
-#define DDR2_FLOPPY_B     0x80300000u /* 1.0 MB: Drive B: raw 720 KB image */
-#define DDR2_STAGING      0x80400000u /* 16  MB: USB/TFTP/HTTP staging & DDR2 test */
+#define DDR2_STAGING      0x80400000u /* 16  MB: USB/SD/TFTP/HTTP staging */
 #define DDR2_STAGING_MAX  (16u * 1024u * 1024u)
 #define DDR2_RAMDISK      0x82000000u /* 64  MB: SASI RAMDisk (0x8200_0000..0x85FF_FFFF) */
 #define CON_TX_CAP        2048u
@@ -196,9 +164,8 @@
 #define RAMDISK_SECTORS   (RAMDISK_BYTES >> 9) /* 131072 sectors */
 #define RAMDISK_LUN_BYTES (32u * 1024u * 1024u)
 #define RAMDISK_LUN32_SEC 65535u /* Max 16-bit sector count for MS-DOS 3.10C FAT16 */
-#endif
 
-/* SPI Flash Partition Magic Constants (NO floppies stored in SPI!) */
+/* SPI Flash Partition Magic Constants */
 #define PNRM_MAGIC        0x504E524Du /* "PNRM" BIOS Pack */
 #define PNCF_MAGIC        0x504E4346u /* "PNCF" Persistent ER59256 NVRAM + Config */
 
@@ -213,13 +180,14 @@ typedef struct {
     uint8_t  pace_8mhz;
     uint8_t  ram_1536k;
     uint8_t  osd_visible;
-    uint8_t  drv_present[2];  /* Drive A / Drive B loaded in DDR2 */
+    uint8_t  drv_present[2];  /* Drive A / Drive B loaded in DDR3 */
     uint8_t  drv_wp[2];
     uint32_t sasi_sectors;    /* Total SASI RAMDisk sectors (131072 = 64 MB) */
     uint8_t  ramdisk_mode;    /* 0 = 2x32 MB LUN0/LUN1 (DOS 3.10C), 1 = 1x64 MB LUN0 */
     uint8_t  fpu_en;          /* 1 = Intel 8087 FPU enabled */
     uint8_t  util_en;         /* 1 = IBM Mode Utility Board (PN 20162) enabled */
     uint32_t fpu_ops;         /* Telemetry counter of executed 8087 instructions */
+    uint8_t  sd_ok;
     uint8_t  usb_ready;
     uint8_t  usb_msc_ok;
     uint8_t  usb_kbd_ok;
@@ -231,6 +199,8 @@ typedef struct {
 } pn_state_t;
 
 extern pn_state_t g_pn;
+
+typedef int (*blk_rd_sec_fn)(uint32_t lba, uint8_t *dst512);
 
 /* Module APIs */
 void     delay_us(uint32_t us);
@@ -264,6 +234,10 @@ void     blk_poll(void);
 
 void     fpu8087_init(void);
 void     fpu8087_poll(void);
+
+int      fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag);
+void     sd_card_init_and_scan(void);
+int      sd_card_read_sector(uint32_t lba, uint8_t *dst512);
 
 void     usb_host_init_and_scan(void);
 void     usb_host_poll(void);

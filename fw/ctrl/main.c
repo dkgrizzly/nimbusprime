@@ -19,18 +19,20 @@ int main(void)
     g_pn.fpu_en         = 1u; /* Intel 8087 FPU enabled by default */
     g_pn.util_en        = 1u; /* IBM Mode Utility Board (PN 20162) enabled */
     g_pn.fpu_ops        = 0u;
+    g_pn.sd_ok          = 0u;
 
-    /* 1. Initialize DDR2, CH7301C 1280x1024 DVI-I/VGA, WM8750BL I2S, UART */
+    /* 1. Initialize DDR3, UART, and Board LEDs */
     board_init_all();
 
-    /* 2. Load Factory MAC, persistent PNCF NVRAM/config, and selected PNRM BIOS */
+    /* 2. Load W25Q32 Unique-ID MAC, persistent PNCF NVRAM/config, and selected PNRM BIOS */
     spi_load_factory_mac(g_pn.mac);
     spi_load_nvram_and_cfg();
     spi_load_bios_slot(g_pn.bios_slot);
 
-    /* 3. Initialize 8087 FPU, 64 MB SASI RAMDisk, Ethernet MAC, OSD, and USB 2.0 Host */
+    /* 3. Initialize 8087 FPU, 64 MB SASI RAMDisk, MicroSD FAT, Ethernet MAC, OSD, and USB 2.0 Host */
     fpu8087_init();
     blk_init();
+    sd_card_init_and_scan();
     net_init();
     kvm_osd_init();
     usb_host_init_and_scan();

@@ -433,11 +433,7 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
         uint32_t words = (byte_len + 3u) >> 2;
         for (uint32_t w = 0u; w < words; ++w) {
-#ifdef TARGET_G1
             REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
-#else
-            NMB_ROM_WORD(w) = REG32(DDR2_STAGING + (w << 2));
-#endif
         }
         nmb_reset_pulse();
         uart_puts("[NET] Loaded custom BIOS via Ethernet\n");
@@ -640,19 +636,11 @@ static void http_send_status(tcp_conn_t *c)
 {
     static const char hdr_p1[] =
         "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-#ifdef TARGET_G1
-        "{\"product\":\"PanoNimbus-G1\",\"video\":\"1280x1024\",\"ramdisk_mb\":24,\"ramdisk_mode\":\"";
-#else
-        "{\"product\":\"PanoNimbus\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
-#endif
+        "{\"product\":\"NimbusPrime\",\"video\":\"1280x1024\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
     uint8_t *out = g_tx_buf + 54u;
     uint32_t rlen = 0u;
     rlen = app_str(out, rlen, hdr_p1);
-#ifdef TARGET_G1
-    rlen = app_str(out, rlen, g_pn.ramdisk_mode ? "1x24M" : "2x12M");
-#else
     rlen = app_str(out, rlen, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
-#endif
     rlen = app_str(out, rlen, "\",\"fpu_8087\":");
     out[rlen++] = g_pn.fpu_en ? '1' : '0';
     rlen = app_str(out, rlen, ",\"ibm_util\":");
@@ -912,19 +900,23 @@ static void mdio_write(uint8_t phy, uint8_t reg, uint16_t val)
 
 static void eth_sync_speed(void)
 {
-#ifndef TARGET_G1
     if (!g_phy_found)
         return;
-    if (mdio_read(g_phy_addr, 2u) == 0x0141u) {
-        uint16_t ssr = mdio_read(g_phy_addr, 17u);
-        uint32_t ctrl = ETH_CTRL;
-        if (((ssr >> 14) & 3u) == 2u)
-            ctrl |= ETH_CTRL_GMII;
-        else
-            ctrl &= ~ETH_CTRL_GMII;
-        ETH_CTRL = ctrl;
-    }
-#endif
+    uint16_t bmcr = mdio_read(g_phy_addr, 0u);
+    uint16_t anar = mdio_read(g_phy_addr, 4u);
+    uint16_t lpa  = mdio_read(g_phy_addr, 5u);
+    int use_10m;
+    if ((bmcr & 0x1000u) != 0u)
+        use_10m = (((anar & lpa) & 0x0180u) == 0u); /* No 100BASE-TX common mode */
+    else
+        use_10m = ((bmcr & 0x2000u) == 0u);          /* Forced speed bit 13 == 0 */
+
+    uint32_t ctrl = ETH_CTRL;
+    if (use_10m)
+        ctrl |= ETH_CTRL_RMII_10M;
+    else
+        ctrl &= ~ETH_CTRL_RMII_10M;
+    ETH_CTRL = ctrl;
 }
 
 static int phy_link_up(void)

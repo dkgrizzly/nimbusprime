@@ -5,7 +5,8 @@
 `timescale 1ns / 1ps
 
 module nimbus_ay8910 #(
-    parameter integer MCLK_USB_12M = 0 // 0 = 12.288 MHz / 256 (G2), 1 = 12.000 MHz / 250 (G1 USB mode)
+    parameter integer MCLK_USB_12M     = 0, // 0 = 12.288 MHz / 256 (G2), 1 = 12.000 MHz / 250 (G1 USB mode)
+    parameter integer AUDIO_DAC_PT8211 = 0  // 0 = Philips I2S (WM8750), 1 = PT8211 16-bit LSBJ @ clk_25/512
 ) (
     input  wire        clk_cpu,          // 25.000 MHz Nimbus clock
     input  wire        rst_n,
@@ -280,61 +281,103 @@ module nimbus_ay8910 #(
     end
 
     // -------------------------------------------------------------------------
-    // Philips I2S Master TX:
-    //   MCLK_USB_12M=0: audio_mclk / 256 = 48.000 kHz @ 12.288 MHz MCLK (G2)
-    //   MCLK_USB_12M=1: audio_mclk / 250 = 48.000 kHz @ 12.000 MHz MCLK (G1)
+    // Audio DAC Master TX: Philips I2S (WM8750) or PT8211 16-bit LSBJ
     // -------------------------------------------------------------------------
-    reg [7:0]  i2s_cnt;
-    reg [15:0] pcm_l_s1, pcm_l_s2;
-    reg [15:0] pcm_r_s1, pcm_r_s2;
-    reg [15:0] shift_l, shift_r;
+    generate
+        if (AUDIO_DAC_PT8211 == 0) begin : gen_i2s
+            reg [7:0]  i2s_cnt;
+            reg [15:0] pcm_l_s1, pcm_l_s2;
+            reg [15:0] pcm_r_s1, pcm_r_s2;
+            reg [15:0] shift_l, shift_r;
 
-    wire [7:0] half_cnt = (MCLK_USB_12M == 0) ? {1'b0, i2s_cnt[6:0]} :
-                          (i2s_cnt >= 8'd125) ? (i2s_cnt - 8'd125) : i2s_cnt;
-    wire       ch_right = (MCLK_USB_12M == 0) ? i2s_cnt[7] : (i2s_cnt >= 8'd125);
+            wire [7:0] half_cnt = (MCLK_USB_12M == 0) ? {1'b0, i2s_cnt[6:0]} :
+                                  (i2s_cnt >= 8'd125) ? (i2s_cnt - 8'd125) : i2s_cnt;
+            wire       ch_right = (MCLK_USB_12M == 0) ? i2s_cnt[7] : (i2s_cnt >= 8'd125);
 
-    always @(posedge audio_mclk or negedge audio_rst_n) begin
-        if (!audio_rst_n) begin
-            i2s_cnt      <= 8'd0;
-            pcm_l_s1     <= 16'd0; pcm_l_s2 <= 16'd0;
-            pcm_r_s1     <= 16'd0; pcm_r_s2 <= 16'd0;
-            shift_l      <= 16'd0; shift_r  <= 16'd0;
-            audio_bclk   <= 1'b0;
-            audio_daclrc <= 1'b0;
-            audio_dacdat <= 1'b0;
-        end else begin
-            pcm_l_s1 <= dbg_pcm_l;
-            pcm_l_s2 <= pcm_l_s1;
-            pcm_r_s1 <= dbg_pcm_r;
-            pcm_r_s2 <= pcm_r_s1;
-
-            if (MCLK_USB_12M == 0)
-                i2s_cnt <= i2s_cnt + 8'd1;
-            else
-                i2s_cnt <= (i2s_cnt == 8'd249) ? 8'd0 : (i2s_cnt + 8'd1);
-
-            audio_bclk   <= half_cnt[1]; // MCLK / 4 (3.072 MHz @ 12.288M / 3.000 MHz @ 12M)
-            audio_daclrc <= ch_right;    // 48.000 kHz exact
-
-            if (i2s_cnt == 8'd0) begin
-                shift_l <= pcm_l_s2;
-                shift_r <= pcm_r_s2;
-            end
-
-            // Philips I2S: 1-BCLK delay after LRC edge, MSB first on falling BCLK
-            if (half_cnt[1:0] == 2'b11) begin
-                if (!ch_right) begin
-                    if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
-                        audio_dacdat <= shift_l[5'd16 - half_cnt[6:2]];
-                    else
-                        audio_dacdat <= 1'b0;
+            always @(posedge audio_mclk or negedge audio_rst_n) begin
+                if (!audio_rst_n) begin
+                    i2s_cnt      <= 8'd0;
+                    pcm_l_s1     <= 16'd0; pcm_l_s2 <= 16'd0;
+                    pcm_r_s1     <= 16'd0; pcm_r_s2 <= 16'd0;
+                    shift_l      <= 16'd0; shift_r  <= 16'd0;
+                    audio_bclk   <= 1'b0;
+                    audio_daclrc <= 1'b0;
+                    audio_dacdat <= 1'b0;
                 end else begin
-                    if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
-                        audio_dacdat <= shift_r[5'd16 - half_cnt[6:2]];
+                    pcm_l_s1 <= dbg_pcm_l;
+                    pcm_l_s2 <= pcm_l_s1;
+                    pcm_r_s1 <= dbg_pcm_r;
+                    pcm_r_s2 <= pcm_r_s1;
+
+                    if (MCLK_USB_12M == 0)
+                        i2s_cnt <= i2s_cnt + 8'd1;
                     else
-                        audio_dacdat <= 1'b0;
+                        i2s_cnt <= (i2s_cnt == 8'd249) ? 8'd0 : (i2s_cnt + 8'd1);
+
+                    audio_bclk   <= half_cnt[1]; // MCLK / 4
+                    audio_daclrc <= ch_right;    // 48.000 kHz exact
+
+                    if (i2s_cnt == 8'd0) begin
+                        shift_l <= pcm_l_s2;
+                        shift_r <= pcm_r_s2;
+                    end
+
+                    // Philips I2S: 1-BCLK delay after LRC edge, MSB first on falling BCLK
+                    if (half_cnt[1:0] == 2'b11) begin
+                        if (!ch_right) begin
+                            if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
+                                audio_dacdat <= shift_l[5'd16 - half_cnt[6:2]];
+                            else
+                                audio_dacdat <= 1'b0;
+                        end else begin
+                            if (half_cnt[6:2] >= 5'd1 && half_cnt[6:2] <= 5'd16)
+                                audio_dacdat <= shift_r[5'd16 - half_cnt[6:2]];
+                            else
+                                audio_dacdat <= 1'b0;
+                        end
+                    end
+                end
+            end
+        end else begin : gen_pt8211
+            // PT8211 16-bit right-justified/MSB-first Japanese format @ clk_25 / 512 (48.828 kHz)
+            // WS=1 Left, WS=0 Right; data shifted on falling BCK, latched by PT8211 on rising BCK.
+            reg [8:0]  pt_cnt;
+            reg [15:0] pcm_l_s1, pcm_l_s2;
+            reg [15:0] pcm_r_s1, pcm_r_s2;
+            reg [15:0] shift_l, shift_r;
+
+            always @(posedge audio_mclk or negedge audio_rst_n) begin
+                if (!audio_rst_n) begin
+                    pt_cnt       <= 9'd0;
+                    pcm_l_s1     <= 16'd0; pcm_l_s2 <= 16'd0;
+                    pcm_r_s1     <= 16'd0; pcm_r_s2 <= 16'd0;
+                    shift_l      <= 16'd0; shift_r  <= 16'd0;
+                    audio_bclk   <= 1'b0;
+                    audio_daclrc <= 1'b1;
+                    audio_dacdat <= 1'b0;
+                end else begin
+                    pcm_l_s1 <= dbg_pcm_l;
+                    pcm_l_s2 <= pcm_l_s1;
+                    pcm_r_s1 <= dbg_pcm_r;
+                    pcm_r_s2 <= pcm_r_s1;
+
+                    pt_cnt <= pt_cnt + 9'd1;
+                    if (pt_cnt == 9'd0) begin
+                        shift_l <= pcm_l_s2;
+                        shift_r <= pcm_r_s2;
+                    end
+
+                    if (pt_cnt[3:0] == 4'd0) begin
+                        audio_bclk   <= 1'b0;
+                        audio_daclrc <= ~pt_cnt[8];
+                        audio_dacdat <= (!pt_cnt[8])
+                            ? ((pt_cnt == 9'd0) ? pcm_l_s2[15] : shift_l[4'd15 - pt_cnt[7:4]])
+                            : shift_r[4'd15 - pt_cnt[7:4]];
+                    end else if (pt_cnt[3:0] == 4'd8) begin
+                        audio_bclk <= 1'b1;
+                    end
                 end
             end
         end
-    end
+    endgenerate
 endmodule

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus SPI Flash Driver: PNRM Multi-BIOS Pack, PNCF Persistent NVRAM, Factory MAC
- * Policy: Floppy/HD images are NEVER stored in SPI flash (loaded from USB FAT32 or Ethernet). */
+/* NimbusPrime SPI Flash Driver (W25Q32): PNRM Multi-BIOS Pack, PNCF NVRAM, Unique-ID MAC
+ * Policy: Floppy/HD images are loaded from MicroSD, USB MSC, or Ethernet into DDR3. */
 
 #include "regs.h"
 
@@ -8,6 +8,7 @@
 #define SPI_CMD_RDSR  0x05u
 #define SPI_CMD_READ  0x03u
 #define SPI_CMD_PP    0x02u
+#define SPI_CMD_RDUID 0x4Bu
 #define SPI_CMD_SE    0xD8u
 
 static void spi_wait(void)
@@ -25,7 +26,7 @@ static uint8_t spi_xfer(uint8_t b)
 
 static void spi_cs(int en)
 {
-    SPI_CTRL = en ? 1u : 0u; /* clk_div=0 -> 25 MHz @ 50 MHz SoC (M25P128 max 75 MHz) */
+    SPI_CTRL = en ? 1u : 0u; /* clk_div=0 -> 12.5 MHz @ 25 MHz SoC */
 }
 
 static void spi_wait_wip(void)
@@ -103,55 +104,41 @@ static uint32_t calc_sum32(const uint8_t *p, uint32_t n)
 
 static uint32_t spi_bios_pack_base(void)
 {
-#ifdef TARGET_G1
-    return 0x000E0000u;
-#else
-    return (SYS_ID == SYS_ID_G2C) ? 0x005C0000u : 0x00900000u;
-#endif
+    return 0x00300000u; /* W25Q32 4 MB: 0x30_0000 PNRM BIOS Pack */
 }
 
 static uint32_t spi_cfg_base(void)
 {
-#ifdef TARGET_G1
-    return 0x000D0000u;
-#else
-    return (SYS_ID == SYS_ID_G2C) ? 0x00600000u : 0x00940000u;
-#endif
+    return 0x00380000u; /* W25Q32 4 MB: 0x38_0000 PNCF Persistent Config */
 }
-
-#ifndef TARGET_G1
-static int mac_valid(const uint8_t m[6])
-{
-    if ((m[0] & 1u) != 0u)
-        return 0;
-    uint8_t o = 0u, a = 0xFFu;
-    for (int i = 0; i < 6; ++i) { o |= m[i]; a &= m[i]; }
-    return (o != 0u) && (a != 0xFFu);
-}
-#endif
 
 void spi_load_factory_mac(uint8_t mac_out[6])
 {
-#ifdef TARGET_G1
-    /* G1 has no locked factory MAC sector; use RFC-safe locally administered MAC */
-    mac_out[0] = 0x02u; mac_out[1] = 0x50u; mac_out[2] = 0x4Eu;
-    mac_out[3] = 0x01u; mac_out[4] = 0x01u; mac_out[5] = 0x01u;
-#else
-    /* Read Panologic factory MAC sector (never modified!) */
-    uint32_t off0 = (SYS_ID == SYS_ID_G2C) ? 0x006B0000u : 0x008C0000u;
-    uint32_t off1 = (SYS_ID == SYS_ID_G2C) ? 0x007F0000u : 0x00FF0000u;
-    uint8_t buf[6];
-    spi_flash_read(off0, buf, 6u);
-    if (!mac_valid(buf))
-        spi_flash_read(off1, buf, 6u);
-    if (mac_valid(buf)) {
-        for (int i = 0; i < 6; ++i) mac_out[i] = buf[i];
-    } else {
-        /* Locally-administered RFC-safe fallback MAC */
-        mac_out[0] = 0x02u; mac_out[1] = 0x50u; mac_out[2] = 0x4Eu;
-        mac_out[3] = 0x00u; mac_out[4] = 0x01u; mac_out[5] = 0x86u;
+    uint8_t uid[8];
+    spi_cs(1);
+    spi_xfer(SPI_CMD_RDUID);
+    for (int i = 0; i < 4; ++i)
+        (void)spi_xfer(0xFFu);
+    uint8_t u_or = 0u, u_and = 0xFFu;
+    for (int i = 0; i < 8; ++i) {
+        uid[i] = spi_xfer(0xFFu);
+        u_or  |= uid[i];
+        u_and &= uid[i];
     }
-#endif
+    spi_cs(0);
+
+    mac_out[0] = 0x02u; /* Locally administered unicast OUI */
+    mac_out[1] = 0x4Eu;
+    mac_out[2] = 0x50u;
+    if (u_or != 0u && u_and != 0xFFu) {
+        mac_out[3] = uid[5];
+        mac_out[4] = uid[6];
+        mac_out[5] = uid[7];
+    } else {
+        mac_out[3] = 0x20u;
+        mac_out[4] = 0x01u;
+        mac_out[5] = 0x01u;
+    }
 }
 
 /* PNRM Header (16 B) + up to 4 x 24 B Slot Entries:
@@ -199,11 +186,7 @@ int spi_load_bios_slot(uint8_t slot)
         if (n > 64u) n = 64u;
         spi_flash_read(base + rel_off + off, chunk, n);
         for (uint32_t i = 0; i < n; i += 4u) {
-#ifdef TARGET_G1
             REG32(NMB_BIOS_DDR + off + i) = rd_le32(chunk + i);
-#else
-            NMB_ROM_WORD((off + i) >> 2) = rd_le32(chunk + i);
-#endif
         }
         off += n;
     }

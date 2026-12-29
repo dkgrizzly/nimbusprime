@@ -97,6 +97,7 @@ BUDGET_PROBE_SRCS := \
 	rtl/mem/spi_master.v \
 	rtl/net/dp_bram_8x32.v \
 	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_2b.v \
 	rtl/net/eth_crc32_8b.v \
 	rtl/net/eth_mdio.v \
 	rtl/net/eth_mac.v \
@@ -116,9 +117,9 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-unit test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m7-unit \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
-	boot-fw bit-smoke-tp20k synth-budget-tp20k clean
+	boot-fw ctrl-fw bit-smoke-tp20k synth-budget-tp20k clean
 
 help:
 	@echo "NimbusPrime targets (Tang Primer 20K Dock, GW2A-LV18PG256C8/I7):"
@@ -183,6 +184,36 @@ boot-fw: $(BUILD_DIR) fw/boot/start.S fw/boot/boot.c fw/boot/boot.ld
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot.elf $(BUILD_DIR)/boot.bin
 	$(RV_SIZE) $(BUILD_DIR)/boot.elf
 	$(PYTHON) tools/bin2hex32.py -o $(BUILD_DIR)/boot.hex --words 2048 $(BUILD_DIR)/boot.bin
+
+CTRL_SRCS := \
+	fw/ctrl/start.S \
+	fw/ctrl/board_init.c \
+	fw/ctrl/blk_srv.c \
+	fw/ctrl/fpu8087.c \
+	fw/ctrl/kvm_osd.c \
+	fw/ctrl/main.c \
+	fw/ctrl/net_eth.c \
+	fw/ctrl/sd_spi.c \
+	fw/ctrl/spi_flash.c \
+	fw/ctrl/usb_host.c
+
+ctrl-fw: $(BUILD_DIR) $(CTRL_SRCS) fw/ctrl/ctrl.ld fw/ctrl/regs.h
+	$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra -Werror \
+		-Wl,--no-warn-rwx-segments \
+		-T fw/ctrl/ctrl.ld $(CTRL_SRCS) -lgcc -o $(BUILD_DIR)/ctrl.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/ctrl.elf $(BUILD_DIR)/ctrl.bin
+	$(RV_SIZE) $(BUILD_DIR)/ctrl.elf
+
+test-m3-eth: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_eth_rmii.vvp \
+		rtl/net/dp_bram_8x32.v \
+		rtl/net/eth_crc32.v \
+		rtl/net/eth_crc32_2b.v \
+		rtl/net/eth_crc32_8b.v \
+		rtl/net/eth_mdio.v \
+		rtl/net/eth_mac.v \
+		sim/tb/tb_eth_rmii.v
+	$(VVP) $(BUILD_DIR)/tb_eth_rmii.vvp
 
 test-m3-unit: $(BUILD_DIR)
 	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m3_unit.vvp \

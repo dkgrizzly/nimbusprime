@@ -275,108 +275,6 @@ int usb_msc_read_sector(uint32_t lba, uint8_t *dst512)
     return (csw[0] == 'U' && csw[1] == 'S' && csw[2] == 'B' && csw[3] == 'S' && csw[12] == 0u) ? 0 : -1;
 }
 
-/* Compact FAT16/FAT32 root directory scanner: auto-loads first .IMG file into DDR2 Drive A! */
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
-static uint32_t rd32(const uint8_t *p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void usb_fat_automount(void)
-{
-    uint8_t sec[512];
-    if (usb_msc_read_sector(0u, sec) != 0)
-        return;
-    if (sec[510] != 0x55u || sec[511] != 0xAAu)
-        return;
-
-    uint32_t part_lba = 0u;
-    /* Check if MBR partition table instead of superfloppy VBR */
-    if (sec[0] != 0xEBu && sec[0] != 0xE9u) {
-        uint8_t ptype = sec[446 + 4];
-        if (ptype == 0x04u || ptype == 0x06u || ptype == 0x0Bu || ptype == 0x0Cu || ptype == 0x0Eu) {
-            part_lba = rd32(sec + 446 + 8);
-            if (usb_msc_read_sector(part_lba, sec) != 0)
-                return;
-        } else {
-            return;
-        }
-    }
-
-    uint16_t bps     = rd16(sec + 11);
-    uint8_t  spc     = sec[13];
-    uint16_t rsvd    = rd16(sec + 14);
-    uint8_t  nfats   = sec[16];
-    uint16_t root_ent= rd16(sec + 17);
-    uint32_t fat_sz  = rd16(sec + 22);
-    uint8_t  is_f32  = 0u;
-    if (fat_sz == 0u) {
-        fat_sz = rd32(sec + 36);
-        is_f32 = 1u;
-    }
-    if (bps != 512u || spc == 0u || nfats == 0u)
-        return;
-
-    uint32_t fat_lba   = part_lba + rsvd;
-    uint32_t root_secs = ((uint32_t)root_ent * 32u + 511u) >> 9;
-    uint32_t data_lba  = fat_lba + (uint32_t)nfats * fat_sz + root_secs;
-    uint32_t root_lba  = is_f32 ? (data_lba + (rd32(sec + 44) - 2u) * spc)
-                                : (fat_lba + (uint32_t)nfats * fat_sz);
-
-    if (usb_msc_read_sector(root_lba, sec) != 0)
-        return;
-
-    for (uint32_t e = 0u; e < 16u; ++e) {
-        const uint8_t *d = sec + e * 32u;
-        if (d[0] == 0x00u) break;
-        if (d[0] == 0xE5u || (d[11] & 0x18u)) continue;
-        if (d[8] == 'I' && d[9] == 'M' && d[10] == 'G') {
-            uint32_t clus = ((uint32_t)rd16(d + 20) << 16) | rd16(d + 26);
-            uint32_t fsize = rd32(d + 28);
-            if (fsize < 512u || fsize > (FLOPPY_RAW_SIZE + 64u))
-                continue;
-
-            char name[13];
-            int p = 0;
-            for (int k = 0; k < 8 && d[k] != ' '; ++k) name[p++] = (char)d[k];
-            name[p++] = '.';
-            for (int k = 8; k < 11 && d[k] != ' '; ++k) name[p++] = (char)d[k];
-            name[p] = '\0';
-
-            /* Read file clusters into DDR2 staging buffer */
-            uint32_t rem = fsize;
-            uint32_t dst = DDR2_STAGING;
-            uint32_t c   = clus;
-            uint8_t  fsec[512];
-            while (rem > 0u && c >= 2u && c < (is_f32 ? 0x0FFFFFF8u : 0xFFF8u)) {
-                uint32_t cl_lba = data_lba + (c - 2u) * spc;
-                for (uint32_t s = 0u; s < spc && rem > 0u; ++s) {
-                    if (usb_msc_read_sector(cl_lba + s, fsec) != 0)
-                        return;
-                    uint32_t take = (rem > 512u) ? 512u : rem;
-                    for (uint32_t w = 0u; w < ((take + 3u) >> 2); ++w)
-                        REG32(dst + (w << 2)) = rd32(fsec + (w << 2));
-                    dst += take;
-                    rem -= take;
-                }
-                if (rem == 0u) break;
-                /* Next cluster lookup */
-                uint32_t fat_off = is_f32 ? (c * 4u) : (c * 2u);
-                if (usb_msc_read_sector(fat_lba + (fat_off >> 9), fsec) != 0)
-                    return;
-                c = is_f32 ? (rd32(fsec + (fat_off & 511u)) & 0x0FFFFFFFu)
-                           : (uint32_t)rd16(fsec + (fat_off & 511u));
-            }
-            if (rem == 0u) {
-                blk_mount_floppy_from_buf(0u, (const uint8_t *)(uintptr_t)DDR2_STAGING, fsize, name);
-                uart_puts("[USB] Mounted FAT image ");
-                uart_puts(name);
-                uart_puts(" on Drive A:\n");
-                return;
-            }
-        }
-    }
-}
-
 void usb_host_init_and_scan(void)
 {
     if (USB_ID != 0x554C5049u)
@@ -443,7 +341,7 @@ void usb_host_init_and_scan(void)
             g_msc_dt_out= 0u;
             g_pn.usb_msc_ok = 1u;
             uart_puts("[USB] HS Mass Storage ready\n");
-            usb_fat_automount();
+            (void)fat_automount(usb_msc_read_sector, "USB");
         } else if (clen >= 18 && desc[14] == 0x03u) {
             /* HID Boot Keyboard */
             g_kbd_addr = addr;

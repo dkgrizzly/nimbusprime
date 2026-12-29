@@ -10,9 +10,10 @@ module nimbus_machine #(
     parameter integer BIOS_IN_EXT  = 0,
     parameter integer L1_ADDR_BITS = 12,
     parameter integer OSD_COMPACT  = 0,
-    parameter integer MCLK_USB_12M = 0,
-    parameter integer CLK_DIV3     = 0,
-    parameter integer ENABLE_FPU   = 1
+    parameter integer MCLK_USB_12M     = 0,
+    parameter integer CLK_DIV3         = 0,
+    parameter integer ENABLE_FPU       = 1,
+    parameter integer AUDIO_DAC_PT8211 = 0
 ) (
     input  wire        clk_cpu,          // 25.000 MHz synchronous Nimbus clock
     input  wire        rst_n,
@@ -339,7 +340,8 @@ module nimbus_machine #(
     );
 
     nimbus_ay8910 #(
-        .MCLK_USB_12M (MCLK_USB_12M)
+        .MCLK_USB_12M     (MCLK_USB_12M),
+        .AUDIO_DAC_PT8211 (AUDIO_DAC_PT8211)
     ) u_psg (
         .clk_cpu            (clk_cpu),
         .rst_n              (rst_n && !cpu_hold_rst),

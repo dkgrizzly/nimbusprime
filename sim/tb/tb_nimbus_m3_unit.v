@@ -28,6 +28,20 @@ module tb_nimbus_m3_unit;
         .dbg_pcm_l(pcm_l), .dbg_pcm_r(pcm_r)
     );
 
+    // 1b. PT8211 DAC instance (clk_25 driven)
+    wire       pt_bclk, pt_ws, pt_din, pt_adclrc_u;
+    wire       pt_kbd_u, pt_kf_u;
+    wire [7:0] pt_rd_u, pt_kd_u;
+    wire signed [15:0] pt_pcm_l, pt_pcm_r;
+    nimbus_ay8910 #(.AUDIO_DAC_PT8211(1)) u_psg_pt (
+        .clk_cpu(clk), .rst_n(rst_n), .tick_2mhz(1'b1),
+        .io_rd(psg_rd), .io_wr(psg_wr), .io_is_data(psg_data), .io_wdata(psg_wd), .io_rdata(pt_rd_u),
+        .kbd_reply_push(pt_kbd_u), .kbd_reply_fire_irq(pt_kf_u), .kbd_reply_data(pt_kd_u),
+        .audio_mclk(clk), .audio_rst_n(rst_n),
+        .audio_bclk(pt_bclk), .audio_daclrc(pt_ws), .audio_dacdat(pt_din), .audio_adclrc(pt_adclrc_u),
+        .dbg_pcm_l(pt_pcm_l), .dbg_pcm_r(pt_pcm_r)
+    );
+
     // 2. Mouse / Joystick
     reg        mjs_rd = 1'b0, mjs_wr = 1'b0, hm_wr = 1'b0, hjs_wr = 1'b0, hjs_p = 1'b0;
     reg  [2:0] mjs_a = 3'd0, hm_btn = 3'd0;
@@ -99,6 +113,8 @@ module tb_nimbus_m3_unit;
     );
 
     integer i, nz_pcm, nz_dac, mouse_irqs;
+    reg signed [15:0] pt_cap_l, pt_cap_r;
+    reg signed [15:0] pt_exp_l, pt_exp_r;
 
     initial begin
         rst_n = 1'b0;
@@ -186,7 +202,34 @@ module tb_nimbus_m3_unit;
         sasi_rd <= 1'b1; @(posedge clk); sasi_rd <= 1'b0; @(posedge clk); #1;
         if (!sasi_irq) begin $display("FAIL: SASI status IRQ not asserted"); $finish(1); end
 
-        $display("PASS: PanoNimbus M3 unit test (AY-3-8910 I2S + Mouse/JS + 6522 VIA + WD2793 FDC + SASI)");
+        // --- 6. PT8211 16-bit DAC framing (WS=1 Left, WS=0 Right, rising BCK capture) ---
+        psg_wr <= 1'b1;
+        psg_data <= 1'b0; psg_wd <= 8'd0; @(posedge clk); psg_data <= 1'b1; psg_wd <= 8'hFF; @(posedge clk); // Slow PerA
+        psg_data <= 1'b0; psg_wd <= 8'd1; @(posedge clk); psg_data <= 1'b1; psg_wd <= 8'h0F; @(posedge clk);
+        psg_wr <= 1'b0;
+        while (pt_pcm_l === 16'sd0) @(posedge clk);
+        @(negedge pt_ws);
+        @(posedge pt_ws);
+        pt_exp_l = pt_pcm_l;
+        pt_exp_r = pt_pcm_r;
+        pt_cap_l = 16'sd0;
+        pt_cap_r = 16'sd0;
+        for (i = 0; i < 16; i = i + 1) begin
+            @(posedge pt_bclk);
+            if (pt_ws !== 1'b1) begin $display("FAIL: PT8211 WS expected 1 during Left bit %0d", i); $finish(1); end
+            pt_cap_l[15 - i] = pt_din;
+        end
+        for (i = 0; i < 16; i = i + 1) begin
+            @(posedge pt_bclk);
+            if (pt_ws !== 1'b0) begin $display("FAIL: PT8211 WS expected 0 during Right bit %0d", i); $finish(1); end
+            pt_cap_r[15 - i] = pt_din;
+        end
+        if (pt_cap_l === 16'sd0 || pt_cap_l !== pt_exp_l || pt_cap_r !== pt_exp_r) begin
+            $display("FAIL: PT8211 capL=%d expL=%d capR=%d expR=%d", pt_cap_l, pt_exp_l, pt_cap_r, pt_exp_r);
+            $finish(1);
+        end
+
+        $display("PASS: PanoNimbus M3 unit test (AY-3-8910 I2S + PT8211 + Mouse/JS + 6522 VIA + WD2793 FDC + SASI)");
         $finish(0);
     end
 endmodule

@@ -34,19 +34,14 @@ module budget_probe_top (
     output wire        ulpi_stp,
     inout  wire [7:0]  ulpi_data,
 
-    // Dock RTL8201F Ethernet
+    // Dock RTL8201F RMII Ethernet
     inout  wire        eth_mdio,
     output wire        eth_mdc,
-    input  wire [3:0]  eth_rxd,
-    input  wire        eth_rxdv,
-    input  wire        eth_rxc,
-    input  wire        eth_rxer,
-    output wire        eth_txer,
-    input  wire        eth_txc,
+    input  wire        eth_ref_clk,
+    input  wire        eth_crs_dv,
+    input  wire [1:0]  eth_rxd,
     output wire        eth_txen,
-    output wire [3:0]  eth_txd,
-    input  wire        eth_col,
-    input  wire        eth_crs,
+    output wire [1:0]  eth_txd,
     output wire        phy_rst_n,
 
     // Dock PT8211 Audio
@@ -164,7 +159,7 @@ module budget_probe_top (
     wire        i_hready, i_hresp, d_hready, d_hresp;
     wire        fence_i_vld, fence_d_vld;
     wire        timer_irq_to_cpu, gpio_btn_irq, uart_rx_irq, eth_irq_out, usb_irq_out, nmb_irq_u;
-    wire [15:0] irq_to_cpu = {11'd0, nmb_irq_u, eth_irq_out, usb_irq_out, uart_rx_irq, gpio_btn_irq};
+    wire [5:0]  irq_to_cpu = {1'b0, nmb_irq_u, eth_irq_out, usb_irq_out, uart_rx_irq, gpio_btn_irq};
 
     reg fence_i_q = 1'b0;
     always @(posedge clk_25 or negedge rst_n) begin
@@ -188,7 +183,7 @@ module budget_probe_top (
         .CSR_M_TRAP         (1),
         .CSR_COUNTER        (0),
         .DEBUG_SUPPORT      (0),
-        .NUM_IRQS           (16),
+        .NUM_IRQS           (6),
         .REDUCED_BYPASS     (1),
         .MUL_FAST           (0),
         .MUL_FASTER         (0),
@@ -387,7 +382,7 @@ module budget_probe_top (
         .dcm_locked(pll_locked), .mem_init_done(ddr_init_done),
         .flush_i(flush_i_u), .flush_d(flush_d_u), .soft_reset_req(soft_rst_u),
         .lpddr_rd_tap(dram_tap_u),
-        .irq_in(irq_to_cpu), .irq_out(tim_irq_out_u), .timer_irq_out(timer_irq_to_cpu)
+        .irq_in({10'd0, irq_to_cpu}), .irq_out(tim_irq_out_u), .timer_irq_out(timer_irq_to_cpu)
     );
 
     spi_master u_spi (
@@ -404,18 +399,19 @@ module budget_probe_top (
         .spi_cs_n(sd_cs_n), .spi_clk(sd_clk), .spi_mosi(sd_mosi), .spi_miso(sd_miso)
     );
 
-    wire [3:0] eth_txd_hi_u;
-    wire       eth_gtx_clk_out_u;
-    eth_mac #(.CLK_MHZ(25), .SUPPORT_GMII(0), .RX_RING_BITS(1), .TX_RING_BITS(0)) u_eth (
+    wire [3:0] eth_txd_4, eth_txd_hi_u;
+    wire       eth_gtx_clk_out_u, eth_txer_u;
+    assign eth_txd = eth_txd_4[1:0];
+    eth_mac #(.CLK_MHZ(25), .RMII_MODE(1), .SUPPORT_GMII(0), .RX_RING_BITS(1), .TX_RING_BITS(0)) u_eth (
         .clk(clk_25), .rst_n(rst_n),
         .hsel(d_sel_eth), .htrans(d_htrans), .hwrite(d_hwrite), .haddr(d_haddr),
         .hwdata(d_hwdata), .hready_in(d_hready), .hrdata(eth_hrdata), .hreadyout(eth_hrdy), .hresp(),
         .eth_irq(eth_irq_out),
         .eth_mdio(eth_mdio), .eth_mdc(eth_mdc),
-        .eth_rxd(eth_rxd), .eth_rxd_hi(4'd0), .eth_rxdv(eth_rxdv), .eth_rxc(eth_rxc),
-        .eth_rxer(eth_rxer), .eth_txer(eth_txer), .eth_txc(eth_txc), .eth_txen(eth_txen),
-        .eth_txd(eth_txd), .eth_txd_hi(eth_txd_hi_u), .eth_gtx_clk_in(1'b0), .eth_gtx_clk_out(eth_gtx_clk_out_u),
-        .eth_col(eth_col), .eth_crs(eth_crs), .eth_int_n(1'b1), .eth_link(1'b1)
+        .eth_rxd({2'b00, eth_rxd}), .eth_rxd_hi(4'd0), .eth_rxdv(eth_crs_dv), .eth_rxc(eth_ref_clk),
+        .eth_rxer(1'b0), .eth_txer(eth_txer_u), .eth_txc(eth_ref_clk), .eth_txen(eth_txen),
+        .eth_txd(eth_txd_4), .eth_txd_hi(eth_txd_hi_u), .eth_gtx_clk_in(1'b0), .eth_gtx_clk_out(eth_gtx_clk_out_u),
+        .eth_col(1'b0), .eth_crs(1'b0), .eth_int_n(1'b1), .eth_link(1'b1)
     );
 
     wire        usb_inv_vld, usb_dma_req, usb_dma_we, usb_dma_burst, usb_rst_u;
@@ -528,12 +524,13 @@ module budget_probe_top (
 `endif
 
     nimbus_machine #(
-        .BIOS_IN_EXT  (1),
-        .L1_ADDR_BITS (10),
-        .OSD_COMPACT  (1),
-        .MCLK_USB_12M (0),
-        .CLK_DIV3     (0),
-        .ENABLE_FPU   (FPU_EN_CFG)
+        .BIOS_IN_EXT      (1),
+        .L1_ADDR_BITS     (10),
+        .OSD_COMPACT      (1),
+        .MCLK_USB_12M     (0),
+        .CLK_DIV3         (0),
+        .ENABLE_FPU       (FPU_EN_CFG),
+        .AUDIO_DAC_PT8211 (1)
     ) u_nimbus (
         .clk_cpu(clk_25), .rst_n(rst_n),
         .cpu_hold_rst(cpu_hold_rst), .pace_8mhz_en(pace_8mhz_en), .ram_1536k_en(ram_1536k_en),
