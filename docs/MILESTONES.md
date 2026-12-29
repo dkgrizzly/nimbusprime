@@ -12,7 +12,7 @@ All milestones follow a **sim-first + Gowin EDA (`gw_sh`)** methodology on the *
 | **M3** | `RTL8201F` RMII Ethernet MAC (`eth_mac.v` RMII mode), `PT8211` DAC audio adapter, Core MicroSD SPI controller + FAT driver | **Complete** |
 | **M4** | `USB3317` ULPI USB-OTG Host direct FS/LS + HS Hub modes (Logitech Unifying `046d:c52b` composite Boot Kbd + Mouse, plus USB 2.0 Hub + MSC) | **Complete** |
 | **M5** | Full `nimbusprime_soc.v` + `nimbusprime_tp20k_top.v` integration, Verilator full-SoC regression (`test-m5-soc`), and timing-closed GW2A-18C bitstream (`make bit-tp20k`) | **Complete** |
-| **M6** | SPI flash packager (`mk_flash_tp20k.py`), bring-up guide, and Tang Primer 20K Dock hardware bring-up | Planned |
+| **M6** | SPI flash packager (`mk_flash_tp20k.py`), verification test (`test-m6-pack`), bring-up docs, and Tang Primer 20K Dock hardware bring-up | Prep Complete (Awaiting JTAG Hardware Bring-Up) |
 
 ## Final GW2A-18C Place-and-Route & Timing Closure (M5 `bit-tp20k`, `ENABLE_FPU=0`)
 

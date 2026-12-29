@@ -29,34 +29,33 @@
 
 ---
 
-## 2. Clocking Plan (`tp20k_clock_reset.v`)
+## 2. Clocking Plan (`tp20k_clock_reset.v` & `ddr3_pll_gw2a.v`)
 
 From the `27.000 MHz` crystal (`H11`):
-- **`u_pll_soc` (`rPLL`):** `IDIV_SEL=8, FBDIV_SEL=49, ODIV_SEL=4, DYN_SDIV_SEL=6` -> `CLKOUT = 150.000 MHz`, `CLKOUTD = 25.000 MHz` (`clk_25`, single-domain synchronous SoC clock for Hazard3, Nimbus PC-186, SPI, UART, and I2S/PT8211 divider; `8.000 MHz` CPU and `2.000 MHz` PSG use exact `8/25` and `2/25` Bresenham enables).
+- **`u_pll_soc` (`rPLL`):** `IDIV_SEL=2, FBDIV_SEL=19, ODIV_SEL=4, DYN_SDIV_SEL=10` -> `CLKOUT = 180.000 MHz`, `CLKOUTD = 18.000 MHz` exact (`clk_25` net, single-domain synchronous SoC clock for Hazard3, Nimbus PC-186, SPI, UART `115,385` baud with `UART_BAUD=155`, and `PT8211` DAC divider; `8.000 MHz` CPU and `2.000 MHz` PSG use exact `8/18` and `2/18` Bresenham enables).
 - **`u_pll_vid` (`rPLL` + `CLKDIV` `DIV_MODE="5"`):**
-  - `VIDEO_MODE=0` (`1280×1024@60`, default if `540 MHz` `OSER10` closes timing): `IDIV_SEL=0, FBDIV_SEL=19, ODIV_SEL=2` -> `540.000 MHz` TMDS `FCLK`, `108.000 MHz` `pix_clk`.
+  - `VIDEO_MODE=0` (`1280×1024@60`, default): `IDIV_SEL=0, FBDIV_SEL=19, ODIV_SEL=2` -> `540.000 MHz` TMDS `FCLK`, `108.000 MHz` `pix_clk`.
   - `VIDEO_MODE=1` (`1280×720@60` fallback): `IDIV_SEL=3, FBDIV_SEL=54, ODIV_SEL=2` -> `371.250 MHz` TMDS `FCLK`, `74.250 MHz` `pix_clk`.
+- **`u_qddr3` (`ddr3_pll_gw2a.v`, `FREQ_MODE=1`, `ASYNC_CLK=0`):** `27 / 1 * 11 = 297.000 MHz` DDR3 CK / `74.250 MHz` `clk_x1`, bridged safely to the `18.000 MHz` SoC clock via `ddr3_toggle_cdc.v` (`0` `RAM16`).
 - **`eth_ref_clk` (`A9`, `50.000 MHz`):** RMII reference clock domain for `RTL8201F`.
 - **`ulpi_clk` (`T15`, `60.000 MHz`):** ULPI synchronous clock input from `USB3317`.
 
 ---
 
-## 3. Planned GW2A-18C BSRAM Budget (`<= 45 / 46 × 18 Kb` BSRAM)
+## 3. GW2A-18C Resource & BSRAM Budget (`ENABLE_FPU=0` default)
 
-Because `GW2A-18C` has `46 × 18 Kb` BSRAMs (`~103.5 KB`), NimbusPrime uses the DDR3-XIP architecture:
+Because `GW2A-18C` has `20,736` LUT4s and `46 × 18 Kb` BSRAMs (`~103.5 KB`), NimbusPrime uses the DDR3-XIP architecture with Hazard3 in polling mode (`CSR_M_MANDATORY=0, CSR_M_TRAP=0, NUM_IRQS=1`) and `ENABLE_FPU=0` by default (pass `make bit-tp20k ENABLE_FPU=1` for compile-time 8087 FPU inclusion):
 
-| Block | Configuration | `18 Kb` BSRAM |
+| Resource | M5 Production PnR (`ENABLE_FPU=0`) | Utilization |
 | :--- | :--- | ---: |
-| `nimbus_vga` DP-VRAM | `40 KB` (`10240 × 32`, 4 byte lanes) | 20 |
-| `boot_sram` | `8 KB` (`2048 × 32`, Stage-1 boot + `.data`/`.bss`/stack) | 4 |
-| `icache_xip` | `4 KB` (`1024 × 32` data + `256 × 15` tag) | 3 |
-| `nimbus_mmu_mem` L1 Cache | `4 KB` (`L1_ADDR_BITS=10`, `BIOS_IN_EXT=1`) | 3 |
-| `nimbus_vga` Compact OSD | `80×25` (`OSD_COMPACT=1`, `2048 × 16`) | 2 |
-| `nimbus_osd_font` | `1024 × 8` synchronous Block ROM | 1 |
-| `eth_mac` (RMII) | `RX_RING_BITS=1` (2×2 KB) + `TX` (1×2 KB) | 3 |
-| `ulpi_usb_host` CDC | `256 × 32` TX + RX CDC buffers | 2 |
-| `nimbus_fdc_if` / `sasi_if` / `sio` | `512 B` + `4 KB` + FIFOs (distributed/BSRAM) | 3 |
-| **Planned Total** | | **41 / 46** |
+| **Logic** | `19,165 / 20,736` (`17,153 LUT, 1,472 ALU, 90 RAM16`) | `93%` |
+| **Registers (FF)** | `7,571 / 16,173` (`7,550` Logic FF + `21` I/O FF, `0` Latches) | `47%` |
+| **CLS** | `10,098 / 10,368` | `98%` |
+| **BSRAM** | `43 / 46` (`3 SP, 12 SDPB, 26 DPB, 2 pROM`) | `94%` |
+| **DSP** | `0.5 / 24` (`1 MULT18X18`) | `3%` |
+| **rPLL** | `3 / 4` (`u_pll_soc`, `u_pll_vid`, `u_qddr3`) | `75%` |
+
+Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` Compact `80×25` OSD (`2`) + `1024×8` font (`1`), `nimbus_mmu_mem` `4 KB` L1 (`L1_ADDR_BITS=10`, `BIOS_IN_EXT=1`), `icache_xip` `4 KB`, `boot_sram` `2 KB` (`512 × 32`, `BOOT_ADDR_BITS=9`, `1` BSRAM), `eth_mac` RMII rings (`3`), `ulpi_usb_host` CDC (`2`), and `nimbus_sasi_if` / `fdc_if` / `sio` buffers.
 
 ---
 
@@ -77,10 +76,10 @@ Because `GW2A-18C` has `46 × 18 Kb` BSRAMs (`~103.5 KB`), NimbusPrime uses the 
 ### 4.2 4 MB SPI Flash (`W25Q32`)
 | Offset Range | Size | Purpose |
 | :--- | :--- | :--- |
-| `0x000000 – 0x1BFFFF` | `1.75 MB` | FPGA Bitstream (`.fs` / `.bin`) |
-| `0x1C0000 – 0x1FFFFF` | `256 KB` | `PNFW` Stage-2 Control Firmware |
-| `0x200000 – 0x23FFFF` | `256 KB` | `PNRM` Multi-Slot Nimbus BIOS Pack (`v1.32f`, `v1.31a`, `v1.40d`) |
-| `0x240000 – 0x24FFFF` | `64 KB` | `PNCF` Persistent `ER59256` NVRAM + Settings |
+| `0x000000 – 0x1BFFFF` | `1.75 MB` | FPGA Bitstream (`.fs` / `.bin`; M5 `.bin` is `~887 KB`) |
+| `0x1C0000 – 0x1FFFFF` | `256 KB` | `PNFW` Stage-2 Control Firmware (16 B header + `ctrl.bin`) |
+| `0x300000 – 0x37FFFF` | `512 KB` | `PNRM` Multi-Slot Nimbus BIOS Pack (`v1.32f`, `v1.31a`, `v1.40d`) |
+| `0x380000 – 0x38FFFF` | `64 KB` | `PNCF` Persistent `ER59256` NVRAM + Settings |
 
 ---
 

@@ -17,8 +17,11 @@ RV_ARCH        := -march=rv32ic_zicsr_zifencei -mabi=ilp32
 NIMBUS_MEDIA_DIR ?=
 VIDEO_MODE     ?= 0
 ENABLE_FPU     ?= 0
+OPENFPGALOADER ?= openFPGALoader
 
 BUILD_DIR      := build
+TP20K_FS       := $(BUILD_DIR)/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.fs
+TP20K_BIN      := $(BUILD_DIR)/gowin_tp20k/nimbusprime_tp20k/impl/pnr/nimbusprime_tp20k.bin
 
 HAZARD3_INC    := -Irtl/third_party/hazard3 -Irtl/third_party/hazard3/arith
 HAZARD3_SRCS   := \
@@ -146,9 +149,9 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m5-soc test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m5-soc test-m6-pack test-m7-unit \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
-	boot-fw ctrl-fw bit-smoke-tp20k bit-tp20k synth-budget-tp20k clean
+	boot-fw ctrl-fw bit-smoke-tp20k bit-tp20k synth-budget-tp20k flash-prep-tp20k flash-sram-tp20k flash-tp20k clean
 
 help:
 	@echo "NimbusPrime targets (Tang Primer 20K Dock, GW2A-LV18PG256C8/I7):"
@@ -158,7 +161,13 @@ help:
 	@echo "  make test-smoke-tp20k    - Run Tang Primer 20K smoke testbench in Icarus Verilog"
 	@echo "  make test-cores-lint     - Lint Next186 + Hazard3 + TP20K smoke RTL in Verilator"
 	@echo "  make test-m0             - Run full M0 hygiene + smoke + core lint verification"
+	@echo "  make test-m5-soc         - Run full NimbusPrime SoC Verilator boot testbench"
+	@echo "  make test-m6-pack        - Verify TP20K W25Q32 SPI flash partition packing"
 	@echo "  make bit-smoke-tp20k     - Build Tang Primer 20K smoke bitstream with Gowin EDA (gw_sh)"
+	@echo "  make bit-tp20k           - Build full NimbusPrime TP20K bitstream with Gowin EDA (gw_sh)"
+	@echo "  make flash-prep-tp20k    - Build PNFW/PNCF (and PNRM if ROMs present) flash partitions"
+	@echo "  make flash-sram-tp20k    - Load NimbusPrime bitstream into TP20K volatile SRAM via JTAG"
+	@echo "  make flash-tp20k         - Program bitstream + PNFW + PNCF (+ PNRM) to TP20K SPI flash"
 	@echo "  make synth-budget-tp20k  - Measure GW2A-18C LUT4/FF/BSRAM budget with GowinSynthesis"
 	@echo "  make clean               - Remove build outputs"
 
@@ -276,6 +285,9 @@ test-m7-unit: $(BUILD_DIR)
 		rtl/nimbus/nimbus_ibm_util.v sim/tb/tb_nimbus_m7_unit.v
 	$(VVP) $(BUILD_DIR)/tb_nimbus_m7_unit.vvp
 
+test-m6-pack: ctrl-fw
+	$(PYTHON) tools/test_m6_pack_tp20k.py
+
 test-m1-bios-boot: $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build -j 4 -DSIMULATION $(VERILATOR_WARNS) \
 		--Mdir $(BUILD_DIR)/obj_m1_boot --top-module nimbus_core \
@@ -330,6 +342,42 @@ synth-budget-tp20k: $(BUILD_DIR) $(BUDGET_PROBE_SRCS) tools/gowin_build.tcl
 	GOWIN_DEFS="$(if $(filter 0,$(ENABLE_FPU)),DISABLE_FPU,)" \
 	GOWIN_MODE=syn \
 	$(GOWIN_ENV) $(GOWIN_SH) tools/gowin_build.tcl
+
+flash-prep-tp20k: ctrl-fw
+	@bios_args=""; \
+	for pair in "v1.32f=$(BUILD_DIR)/nimbus_v132f.rom" "v1.31a=$(BUILD_DIR)/nimbus_v131a.rom" "v1.40d=$(BUILD_DIR)/nimbus_v140d.rom"; do \
+		path="$${pair#*=}"; \
+		if [ -f "$$path" ]; then bios_args="$$bios_args --bios $$pair"; fi; \
+	done; \
+	pnrm_opt=""; \
+	if [ -n "$$bios_args" ]; then pnrm_opt="--pnrm-out $(BUILD_DIR)/pnrm.bin"; fi; \
+	$(PYTHON) tools/mk_flash_tp20k.py \
+		--ctrl $(BUILD_DIR)/ctrl.bin \
+		--pnfw-out $(BUILD_DIR)/pnfw.bin \
+		--pncf-out $(BUILD_DIR)/pncf.bin \
+		$$bios_args $$pnrm_opt
+	@if [ -f "$(TP20K_BIN)" ]; then \
+		sz=$$(wc -c < "$(TP20K_BIN)"); \
+		if [ "$$sz" -gt 1835008 ]; then \
+			echo "ERROR: $(TP20K_BIN) ($$sz B) exceeds 0x1C0000"; exit 1; \
+		fi; \
+		echo "Verified $(TP20K_BIN): $$sz B <= 1835008 B (0x1C0000)"; \
+	fi
+
+flash-sram-tp20k:
+	$(OPENFPGALOADER) -b tangprimer20k $(TP20K_FS)
+
+flash-tp20k: flash-prep-tp20k
+	@if [ ! -f "$(TP20K_FS)" ]; then echo "ERROR: Missing $(TP20K_FS); run 'make bit-tp20k' first"; exit 1; fi
+	$(OPENFPGALOADER) -b tangprimer20k -f --skip-reset $(TP20K_FS)
+	$(OPENFPGALOADER) -b tangprimer20k --external-flash -o 0x1C0000 --skip-reset $(BUILD_DIR)/pnfw.bin
+	$(OPENFPGALOADER) -b tangprimer20k --external-flash -o 0x380000 --skip-reset $(BUILD_DIR)/pncf.bin
+	@if [ -f "$(BUILD_DIR)/pnrm.bin" ]; then \
+		$(OPENFPGALOADER) -b tangprimer20k --external-flash -o 0x300000 --skip-reset $(BUILD_DIR)/pnrm.bin; \
+	else \
+		echo "NOTE: $(BUILD_DIR)/pnrm.bin not present; supply ROMs via check-media or MicroSD BIOS.ROM"; \
+	fi
+	$(OPENFPGALOADER) -b tangprimer20k -r
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir
