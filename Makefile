@@ -117,7 +117,7 @@ VERILATOR_WARNS := -Wno-WIDTH -Wno-WIDTHCONCAT -Wno-UNUSED -Wno-UNOPTFLAT -Wno-C
 	-Wno-SYNCASYNCNET -Wno-CMPCONST -Wno-TIMESCALEMOD
 
 .PHONY: help check-licenses check-privacy check-media test-smoke-tp20k test-cores-lint test-m0 \
-	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m7-unit \
+	test-m1-unit test-m2-vga-unit test-m2-ddr3 test-m3-eth test-m3-unit test-m4-usb test-m7-unit \
 	test-m1-bios-boot test-m2-verilator test-m3-welcome-boot \
 	boot-fw ctrl-fw bit-smoke-tp20k synth-budget-tp20k clean
 
@@ -225,6 +225,13 @@ test-m3-unit: $(BUILD_DIR)
 		rtl/nimbus/nimbus_sasi_if.v \
 		sim/tb/tb_nimbus_m3_unit.v
 	$(VVP) $(BUILD_DIR)/tb_nimbus_m3_unit.vvp
+
+test-m4-usb: $(BUILD_DIR)
+	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_usb_unifying.vvp \
+		rtl/usb/dp_bram_256x32_cdc.v \
+		rtl/usb/ulpi_usb_host.v \
+		sim/tb/tb_usb_unifying.v
+	$(VVP) $(BUILD_DIR)/tb_usb_unifying.vvp
 
 test-m7-unit: $(BUILD_DIR)
 	$(IVERILOG) -DSIMULATION -g2005 -o $(BUILD_DIR)/tb_nimbus_m7_unit.vvp \

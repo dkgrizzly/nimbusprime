@@ -135,7 +135,18 @@ void kvm_osd_redraw(void)
     osd_puts_at(12u, 38u, g_pn.util_en ? "ON (PN20162)" : "OFF", hi);
 
     osd_puts_at(13u, 12u, "USB   : ", bg);
-    osd_puts_at(13u, 20u, g_pn.usb_ready ? (g_pn.usb_msc_ok ? "HS Hub + MSC" : "HS Hub Ready") : "No Device", hi);
+    if (!g_pn.usb_ready) {
+        osd_puts_at(13u, 20u, "No Device", hi);
+    } else if (g_pn.usb_is_hub) {
+        osd_puts_at(13u, 20u, g_pn.usb_msc_ok ? "HS Hub + MSC/HID"
+                   : ((g_pn.usb_kbd_ok && g_pn.usb_mouse_ok) ? "HS Hub + Kbd/Ms"
+                   : (g_pn.usb_kbd_ok ? "HS Hub + Kbd" : "HS Hub Ready")), hi);
+    } else {
+        osd_puts_at(13u, 20u, (g_pn.usb_kbd_ok && g_pn.usb_mouse_ok) ? "Direct Unifying/HID"
+                   : (g_pn.usb_kbd_ok ? "Direct HID Kbd"
+                   : (g_pn.usb_mouse_ok ? "Direct HID Mouse"
+                   : (g_pn.usb_msc_ok ? "Direct USB MSC" : "Direct USB Ready"))), hi);
+    }
 
     osd_puts_at(14u, 12u, "Net   : ", bg);
     if (!g_pn.eth_link) {

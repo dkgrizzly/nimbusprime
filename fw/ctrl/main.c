@@ -20,6 +20,11 @@ int main(void)
     g_pn.util_en        = 1u; /* IBM Mode Utility Board (PN 20162) enabled */
     g_pn.fpu_ops        = 0u;
     g_pn.sd_ok          = 0u;
+    g_pn.usb_ready      = 0u;
+    g_pn.usb_msc_ok     = 0u;
+    g_pn.usb_kbd_ok     = 0u;
+    g_pn.usb_mouse_ok   = 0u;
+    g_pn.usb_is_hub     = 0u;
 
     /* 1. Initialize DDR3, UART, and Board LEDs */
     board_init_all();

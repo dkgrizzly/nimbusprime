@@ -191,6 +191,8 @@ typedef struct {
     uint8_t  usb_ready;
     uint8_t  usb_msc_ok;
     uint8_t  usb_kbd_ok;
+    uint8_t  usb_mouse_ok;
+    uint8_t  usb_is_hub;
     uint8_t  mac[6];
     uint8_t  ip[4];
     uint8_t  eth_link;
