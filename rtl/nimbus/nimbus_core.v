@@ -473,8 +473,8 @@ module nimbus_core #(
 
     nimbus_ipc u_ipc (
         .clk            (clk),
-        .rst_n          (cpu_rst_n),
-        .soft_rst       (mcu80_rdata[7]),
+        .rst_n          (rst_n),
+        .soft_rst       (cpu_hold_rst || mcu80_rdata[7]),
         .io_rd          (io_rd_any && dec_ipc),
         .io_wr          (io_wr_any && dec_ipc),
         .io_is_cmd      (io_addr_any[1]),

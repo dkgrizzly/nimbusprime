@@ -116,12 +116,12 @@ Connect a serial terminal (`115200 8N1`, no flow control) to the Dock BL702 USB-
 ### Peripherals
 1. **HDMI & Floating `70×21` OSD (`F12`):** `640×512@60` (`VIDEO_MODE=2`, default), `1280×1024@60` (`VIDEO_MODE=0`), or `1280×720@60` (`VIDEO_MODE=1`) TMDS video + `80×25` OSD overlay.
    - Toggle OSD with `F12` (HID modifiers are isolated from the Nimbus while the OSD is open). Navigate menus with Arrow keys, `Enter`, `Esc`, `PgUp`/`PgDn`, `Home`/`End`, and `Tab` (with inline ASCII text entry modals for filenames/labels).
-   - **10-Item Main Menu:** Disks (mount/eject/blank 720 KB FAT12/Save As/Flush All), File Manager (SD/USB browse, mkdir, rename, delete, SD↔USB copy with progress bar), Format Media (double-confirmed FAT32/FAT16 MicroSD & USB formatter + SASI RAMDisk reformat), Audio (volume slider & mute), System Settings (`PNCF` v2), RTC (`PCF8573`) & `ER59256` NVRAM editor, 5 Hz CPU Status & DDR3 Hex Monitor, and Network/HW Info.
+   - **10-Item Main Menu:** Disks (mount/eject/blank 720 KB FAT12/Save As/Flush All), File Manager (SD/USB browse, mkdir, rename, delete, SD↔USB copy with progress bar), Format Media (double-confirmed FAT32/FAT16 MicroSD & USB formatter), Audio (volume slider & mute), System Settings (`PNCF` v2), RTC (`PCF8573`) & `ER59256` NVRAM editor, 5 Hz CPU Status & DDR3 Hex Monitor, and Network/HW Info.
    - **Write-Back Cache:** Disk images mounted from MicroSD or USB use sector-level dirty bitmaps in DDR3 with a `1.5 s` lazy idle flush (`4` sectors/poll), synchronous flush before eject/remount/format/reset, manual Flush Now (`~w` over UART/HTTP), and Save As.
 2. **Core MicroSD Slot (`SPI`, `CMD9`/`CMD24`):** Format a card FAT16 or FAT32 (or use the OSD formatter) and place files in the root directory or subdirectories (browsable via the OSD):
    - `DRVA.IMG` (mounted on Floppy `A:`, up to `720 KB`)
    - `DRVB.IMG` (mounted on Floppy `B:`, up to `720 KB`)
-   - `SASI.IMG` (streamed into `64 MB` DDR3 SASI RAMDisk)
+   - `SASI.IMG` (lazy-mounted into the `64 MB` DDR3 SASI Winchester cache)
    - `BIOS.ROM` (optional `64 KB` Nimbus BIOS override when `PNRM` is absent or for testing)
    - Any other `*.IMG` (`<= 720 KB`) is auto-mounted on `A:` if `DRVA.IMG` is not present.
 3. **USB-OTG Host (`USB3317` ULPI):**

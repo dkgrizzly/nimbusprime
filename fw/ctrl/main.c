@@ -19,7 +19,6 @@ int main(void)
     g_pn.drv_src[0]     = 0u;
     g_pn.drv_src[1]     = 0u;
     g_pn.sasi_sectors   = 0u;
-    g_pn.ramdisk_mode   = 0u; /* Default 2x32 MB FAT16 LUNs for MS-DOS 3.10C */
     g_pn.sasi_dirty     = 0u;
     g_pn.sasi_src       = 0u;
     g_pn.fpu_en         = 1u; /* Intel 8087 FPU enabled by default */
@@ -48,7 +47,7 @@ int main(void)
     spi_load_nvram_and_cfg();
     spi_load_bios_slot(g_pn.bios_slot);
 
-    /* 3. Initialize 8087 FPU, 64 MB SASI RAMDisk, MicroSD FAT, Ethernet MAC, OSD, and USB 2.0 Host */
+    /* 3. Initialize 8087 FPU, 64 MB SASI Winchester cache, MicroSD FAT, Ethernet MAC, OSD, and USB 2.0 Host */
     fpu8087_init();
     blk_init();
     sd_card_init_and_scan();
@@ -60,6 +59,7 @@ int main(void)
     /* 4. Apply configuration and release RM Nimbus PC-186 80186 CPU from reset! */
     nmb_apply_ctrl();
     NMB_CTRL &= ~NMB_CTRL_HOLD_RST;
+    spi_apply_nvram_to_hw();
     uart_puts("[BOOT] RM Nimbus PC-186 released from reset!\n");
 
     uint32_t last_nv_us = SYS_TIME_LO;

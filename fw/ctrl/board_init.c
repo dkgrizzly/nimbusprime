@@ -117,9 +117,11 @@ void nmb_apply_ctrl(void)
 
 void nmb_reset_pulse(void)
 {
+    spi_sync_nvram_from_hw();
     NMB_CTRL |= NMB_CTRL_HOLD_RST;
     delay_us(50u);
     NMB_CTRL &= ~NMB_CTRL_HOLD_RST;
+    spi_apply_nvram_to_hw();
 }
 
 void board_init_all(void)

@@ -302,7 +302,7 @@ int fat_automount(uint8_t dev, const char *src_tag)
                     mounted_drvb = 1u;
                     uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted DRVB.IMG on B: (lazy)\n");
                 }
-            } else if (!mounted_sasi && name_eq_83(d, "SASI    ", "IMG") && fsize > (FLOPPY_RAW_SIZE + 64u) && fsize <= RAMDISK_BYTES) {
+            } else if (!mounted_sasi && name_eq_83(d, "SASI    ", "IMG") && fsize > (FLOPPY_RAW_SIZE + 64u) && fsize <= SASI_CACHE_BYTES) {
                 if (blk_mount_sasi_lazy(dev, clus, fsize, "SASI.IMG") == 0) {
                     mounted_sasi = 1u;
                     uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted SASI.IMG (lazy)\n");

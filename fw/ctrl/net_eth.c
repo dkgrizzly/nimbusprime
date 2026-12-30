@@ -376,7 +376,6 @@ static const char g_console_html[] =
     "<button onclick=\"tx('~?')\">Status ~?</button>"
     "<button onclick=\"tx('~m')\">OSD ~m</button>"
     "<button onclick=\"tx('~t')\">Speed ~t</button>"
-    "<button onclick=\"tx('~d')\">RAMDisk ~d</button>"
     "<button onclick=\"tx('~s')\">Save ~s</button>"
     "<button onclick=\"tx('~r')\">Reset ~r</button>"
     "<label><input id=\"echo\" type=\"checkbox\">Local Echo</label>"
@@ -406,7 +405,7 @@ static const char g_console_html[] =
     "if(window.Terminal){term=new Terminal({cursorBlink:true,convertEol:false,fontFamily:'ui-monospace,Menlo,monospace',fontSize:13,theme:{background:'#090c10',foreground:'#c9d1d9'}});"
     "term.open(document.getElementById('term'));term.onData(tx);term.focus();}"
     "else{document.getElementById('term').style.display='none';fb.style.display='flex';}"
-    "fetch('/status',{cache:'no-store'}).then(r=>r.json()).then(d=>{st.textContent=d.product+' '+d.video+' '+d.ramdisk_mb+'MB';st.className='pill ok';}).catch(()=>{});"
+    "fetch('/status',{cache:'no-store'}).then(r=>r.json()).then(d=>{st.textContent=d.product+' '+d.video+' '+(d.sasi_mounted?('HD:'+d.sasi_mb+'MB'):'HD:NONE');st.className='pill ok';}).catch(()=>{});"
     "poll(false);"
     "</script></body></html>\n";
 
@@ -425,7 +424,8 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
         uart_put_u32(byte_len);
         uart_puts(" B)\n");
     } else if (tgt == TFTP_TGT_SASI) {
-        blk_mount_sasi_from_ddr2(byte_len);
+        const char *nm = g_tftp_name[0] ? g_tftp_name : "SASI.IMG";
+        blk_mount_sasi_from_ddr2(byte_len, nm);
         uart_puts("[NET] Mounted SASI HD (");
         uart_put_u32(byte_len);
         uart_puts(" B)\n");
@@ -486,8 +486,8 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
 
 static void store_upload_bytes(uint8_t tgt, uint32_t off, const uint8_t *data, uint32_t len)
 {
-    uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
-    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? RAMDISK_BYTES : DDR2_STAGING_MAX;
+    uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_SASI_CACHE : DDR2_STAGING;
+    uint32_t max_len = (tgt == TFTP_TGT_SASI) ? SASI_CACHE_BYTES : DDR2_STAGING_MAX;
     if (off >= max_len || len == 0u)
         return;
     if (len > (max_len - off))
@@ -680,12 +680,15 @@ static void http_send_status(tcp_conn_t *c)
 {
     static const char hdr_p1[] =
         "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n"
-        "{\"product\":\"NimbusPrime\",\"video\":\"640x512\",\"ramdisk_mb\":64,\"ramdisk_mode\":\"";
+        "{\"product\":\"NimbusPrime\",\"video\":\"640x512\",\"sasi_cache_mb\":64,\"sasi_mounted\":";
     uint8_t *out = g_tx_buf + 54u;
     uint32_t rlen = 0u;
+    uint32_t sasi_mb = (g_pn.sasi_sectors + 1024u) >> 11;
     rlen = app_str(out, rlen, hdr_p1);
-    rlen = app_str(out, rlen, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
-    rlen = app_str(out, rlen, "\",\"fpu_8087\":");
+    out[rlen++] = (g_pn.sasi_sectors > 0u) ? '1' : '0';
+    rlen = app_str(out, rlen, ",\"sasi_mb\":");
+    rlen += fmt_u32((char *)(out + rlen), sasi_mb);
+    rlen = app_str(out, rlen, ",\"fpu_8087\":");
     out[rlen++] = g_pn.fpu_en ? '1' : '0';
     rlen = app_str(out, rlen, ",\"ibm_util\":");
     out[rlen++] = g_pn.util_en ? '1' : '0';

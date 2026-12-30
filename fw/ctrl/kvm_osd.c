@@ -590,7 +590,7 @@ static uint16_t dst_total_items(void)
 static void mount_entry_to_slot(const fat_vol_t *vol, fat_dev_t dev,
                                 const fat_dirent_t *ent, uint8_t target)
 {
-    uint32_t dst_max = (target == BROWSE_TGT_SASI) ? RAMDISK_BYTES
+    uint32_t dst_max = (target == BROWSE_TGT_SASI) ? SASI_CACHE_BYTES
                      : (target == BROWSE_TGT_BIOS) ? 65536u
                      : (FLOPPY_RAW_SIZE + 64u);
 
@@ -675,7 +675,7 @@ static void render_page_main(void)
     static const char *const k_items[10] = {
         "Floppy and SASI Disk Drives (Mount/Save/Sync)",
         "File Manager (SD/USB Browse, Copy, Ren, Del)",
-        "Format Storage (MicroSD / USB / RAMDisk)",
+        "Format Storage (MicroSD / USB)",
         "Audio Volume and Output Mute (PT8211 + Amp)",
         "System Settings (BIOS, Speed, RAM, 8087, Util)",
         "RTC Clock and ER59256 NVRAM Editor",
@@ -749,10 +749,9 @@ static void render_page_disks(void)
     (void)app_str(lines[9], 0u, 68u, "Drive B Save As .IMG (SD/USB)...");
 
     p = app_str(lines[10], 0u, 68u, "SASI HD Mount .IMG : ");
-    p = app_str_trunc(lines[10], p, 68u, g_pn.sasi_name[0] ? g_pn.sasi_name : (g_pn.ramdisk_mode ? "RAMDISK 1x64M" : "RAMDISK 2x32M"), 24u);
-    (void)append_drv_badges(lines[10], p, 68u, 2u);
-    p = app_str(lines[11], 0u, 68u, "SASI HD Reformat RAMDisk : ");
-    (void)app_str(lines[11], p, 68u, g_pn.ramdisk_mode ? "1x64M" : "2x32M");
+    p = app_str_trunc(lines[10], p, 68u, g_pn.sasi_sectors ? (g_pn.sasi_name[0] ? g_pn.sasi_name : "MOUNTED") : "EMPTY", 24u);
+    if (g_pn.sasi_sectors > 0u) (void)append_drv_badges(lines[10], p, 68u, 2u);
+    (void)app_str(lines[11], 0u, 68u, "SASI HD Eject (Flush if Dirty)");
     (void)app_str(lines[12], 0u, 68u, "Load Custom 64K BIOS.ROM...");
     uint32_t tot_d = blk_dirty_count(0u) + blk_dirty_count(1u) + blk_dirty_count(2u);
     p = app_str(lines[13], 0u, 68u, "Sync / Flush All Dirty Disks Now (");
@@ -946,7 +945,7 @@ static void render_page_new_img(void)
 
 static void render_page_format(void)
 {
-    osd_draw_chrome("Format Storage (MicroSD / USB / RAMDisk)",
+    osd_draw_chrome("Format Storage (MicroSD / USB)",
                     "Double-confirmed destructive format for SD/USB",
                     "UP/DN:Move  ENTER:Select  ESC:Back");
 
@@ -969,15 +968,14 @@ static void render_page_format(void)
     osd_puts_clip(ROW_BODY + 0u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, sd_l, g_pn.sd_ok ? ATTR_OK : ATTR_DIM);
     osd_puts_clip(ROW_BODY + 1u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, usb_l, g_pn.usb_msc_ok ? ATTR_OK : ATTR_DIM);
 
-    static const char *const k_fmt[6] = {
+    static const char *const k_fmt[5] = {
         "Format MicroSD as FAT32...",
         "Format MicroSD as FAT16...",
         "Format USB Drive as FAT32...",
         "Format USB Drive as FAT16...",
-        "Reformat SASI RAMDisk (64 MB FAT16)",
         "Rescan MicroSD Card"
     };
-    for (uint32_t i = 0u; i < 6u; ++i)
+    for (uint32_t i = 0u; i < 5u; ++i)
         osd_draw_item(ROW_BODY + 3u + i, (g_osd_cursor == i), k_fmt[i]);
 }
 
@@ -1045,7 +1043,7 @@ static void render_page_settings(void)
                     "Changes apply immediately; Save to persist in PNCF v2",
                     "UP/DN:Move  LT/RT/ENTER:Change  ESC:Back");
 
-    char lines[7][68];
+    char lines[6][68];
     uint32_t p;
 
     p = app_str(lines[0], 0u, 68u, "BIOS Slot        : ");
@@ -1055,15 +1053,13 @@ static void render_page_settings(void)
     (void)app_str(lines[1], p, 68u, g_pn.pace_8mhz ? "8.000 MHz (Stock)" : "Turbo (Max)");
     p = app_str(lines[2], 0u, 68u, "Main RAM Size    : ");
     (void)app_str(lines[2], p, 68u, g_pn.ram_1536k ? "1536 KB" : "1024 KB");
-    p = app_str(lines[3], 0u, 68u, "SASI RAMDisk     : ");
-    (void)app_str(lines[3], p, 68u, g_pn.ramdisk_mode ? "1 x 64 MB (LUN 0)" : "2 x 32 MB (LUN 0/1)");
-    p = app_str(lines[4], 0u, 68u, "Intel 8087 FPU   : ");
-    (void)app_str(lines[4], p, 68u, g_pn.fpu_en ? "ON" : "OFF");
-    p = app_str(lines[5], 0u, 68u, "IBM Util PN20162 : ");
-    (void)app_str(lines[5], p, 68u, g_pn.util_en ? "ON" : "OFF");
-    (void)app_str(lines[6], 0u, 68u, "Save Settings and NVRAM to Flash (PNCF v2)");
+    p = app_str(lines[3], 0u, 68u, "Intel 8087 FPU   : ");
+    (void)app_str(lines[3], p, 68u, g_pn.fpu_en ? "ON" : "OFF");
+    p = app_str(lines[4], 0u, 68u, "IBM Util PN20162 : ");
+    (void)app_str(lines[4], p, 68u, g_pn.util_en ? "ON" : "OFF");
+    (void)app_str(lines[5], 0u, 68u, "Save Settings and NVRAM to Flash (PNCF v2)");
 
-    for (uint32_t i = 0u; i < 7u; ++i)
+    for (uint32_t i = 0u; i < 6u; ++i)
         osd_draw_item(ROW_BODY + 1u + i, (g_osd_cursor == i), lines[i]);
 }
 
@@ -1332,11 +1328,11 @@ static uint8_t page_item_count(void)
         case OSD_PAGE_FM:        return (uint8_t)browse_total_items();
         case OSD_PAGE_FM_ACTION: return (g_act_ent.attr & 0x10u) ? 3u : 8u;
         case OSD_PAGE_FM_DEST:   return (uint8_t)dst_total_items();
-        case OSD_PAGE_FORMAT:    return 6u;
+        case OSD_PAGE_FORMAT:    return 5u;
         case OSD_PAGE_NEW_IMG:   return 8u;
         case OSD_PAGE_CONFIRM:   return 2u;
         case OSD_PAGE_AUDIO:     return 3u;
-        case OSD_PAGE_SETTINGS:  return 7u;
+        case OSD_PAGE_SETTINGS:  return 6u;
         case OSD_PAGE_RTC_NVRAM: return 9u;
         default:                 return 1u;
     }
@@ -1467,13 +1463,9 @@ static void osd_handle_lr(int8_t dir)
             g_pn.ram_1536k ^= 1u; nmb_apply_ctrl();
             osd_set_msg(g_pn.ram_1536k ? "RAM set to 1536 KB." : "RAM set to 1024 KB.");
         } else if (g_osd_cursor == 3u) {
-            blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
-            g_pn.sasi_name[0] = '\0';
-            osd_set_msg(g_pn.ramdisk_mode ? "RAMDisk set 1x64M." : "RAMDisk set 2x32M.");
-        } else if (g_osd_cursor == 4u) {
             g_pn.fpu_en ^= 1u; nmb_apply_ctrl();
             osd_set_msg(g_pn.fpu_en ? "8087 FPU enabled." : "8087 FPU disabled.");
-        } else if (g_osd_cursor == 5u) {
+        } else if (g_osd_cursor == 4u) {
             g_pn.util_en ^= 1u; nmb_apply_ctrl();
             osd_set_msg(g_pn.util_en ? "IBM Util Board enabled." : "IBM Util Board disabled.");
         }
@@ -1548,9 +1540,12 @@ static void osd_handle_enter(void)
                 break;
             case 10u: browse_open(BROWSE_TGT_SASI, 0u); break;
             case 11u:
-                blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u);
-                g_pn.sasi_name[0] = '\0';
-                osd_set_msg(g_pn.ramdisk_mode ? "RAMDisk set 1x64M." : "RAMDisk set 2x32M.");
+                if (g_pn.sasi_sectors == 0u) {
+                    osd_set_msg("SASI HD is empty.");
+                } else {
+                    blk_eject_sasi();
+                    osd_set_msg("SASI HD flushed and ejected.");
+                }
                 break;
             case 12u: browse_open(BROWSE_TGT_BIOS, 0u); break;
             case 13u:
@@ -1717,10 +1712,6 @@ static void osd_handle_enter(void)
                                 "Volume Label", "Enter label (max 11 chars):", "NIMBUS", 11u);
             }
         } else if (g_osd_cursor == 4u) {
-            blk_ramdisk_format_all();
-            g_pn.sasi_name[0] = '\0';
-            osd_set_msg("SASI RAMDisk reformatted.");
-        } else if (g_osd_cursor == 5u) {
             sd_card_rescan();
             osd_set_msg(g_pn.sd_ok ? "MicroSD ready." : "No MicroSD detected.");
         }
@@ -1735,7 +1726,7 @@ static void osd_handle_enter(void)
             osd_set_msg("Saved audio settings to flash.");
         }
     } else if (g_osd_page == OSD_PAGE_SETTINGS) {
-        if (g_osd_cursor == 6u) {
+        if (g_osd_cursor == 5u) {
             spi_save_nvram_and_cfg();
             osd_set_msg("Saved PNCF v2 config and NVRAM.");
         } else {
@@ -2100,9 +2091,6 @@ static void kvm_osd_exec_cmd(uint8_t c)
     } else if (c == 't') {
         g_pn.pace_8mhz ^= 1u; nmb_apply_ctrl(); kvm_osd_redraw();
         uart_puts(g_pn.pace_8mhz ? "[CPU] 8MHz\n" : "[CPU] Turbo\n");
-    } else if (c == 'd') {
-        blk_ramdisk_set_mode(g_pn.ramdisk_mode ^ 1u); kvm_osd_redraw();
-        uart_puts(g_pn.ramdisk_mode ? "[DSK] 1x64M\n" : "[DSK] 2x32M\n");
     } else if (c == 'f') {
         g_pn.fpu_en ^= 1u; nmb_apply_ctrl(); kvm_osd_redraw();
         uart_puts(g_pn.fpu_en ? "[FPU] ON\n" : "[FPU] OFF\n");
@@ -2114,6 +2102,8 @@ static void kvm_osd_exec_cmd(uint8_t c)
     } else if (c == 'w') {
         blk_flush_all();
         uart_puts("[WB] Flushed all\n");
+    } else if (c == 'h') {
+        blk_dump_diag();
     } else if (c == 'U') {
         usb_host_init_and_scan();
         kvm_osd_redraw();

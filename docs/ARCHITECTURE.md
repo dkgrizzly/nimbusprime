@@ -74,7 +74,7 @@ Key BSRAM consumers include: `nimbus_vga` `40 KB` DP-VRAM (`20`), `nimbus_vga` C
 | `0x8020_0000 – 0x802F_FFFF` | `1 MB` | Mounted Floppy Drive A (`720 KB` raw) |
 | `0x8030_0000 – 0x803F_FFFF` | `1 MB` | Mounted Floppy Drive B (`720 KB` raw) |
 | `0x8040_0000 – 0x813F_FFFF` | `16 MB` | TFTP / HTTP / USB / MicroSD staging buffer |
-| `0x8200_0000 – 0x85FF_FFFF` | `64 MB` | SASI RAMDisk (`2×32 MB` LUN 0/1 default or `1×64 MB` LUN 0) |
+| `0x8200_0000 – 0x85FF_FFFF` | `64 MB` | File-backed SASI Winchester cache (lazy demand-paged read / write-back) |
 
 ### 4.2 4 MB SPI Flash (`W25Q32`)
 | Offset Range | Size | Purpose |

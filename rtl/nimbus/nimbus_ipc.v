@@ -72,10 +72,10 @@ module nimbus_ipc (
                 nvram[i] <= 16'h0000;
             nvram[0]  <= 16'h7F01; // Byte 0=0x01, Byte 1=0x7F
             nvram[1]  <= 16'hEB01; // Byte 2=0x01, Byte 3=0xEB (Color|80-col|Cursor|Wrap|Sound)
-            nvram[2]  <= 16'h00E8; // 9600 8N1 serial/printer defaults
-            nvram[3]  <= 16'h2000; // Bits 15:13=1 (passes BIOS F000:C40B check)
-            // sum(bytes 0..25) = 0x01+0x7F+0x01+0xEB+0xE8+0x00+0x00+0x20 = 0x174 -> low8=0x74 -> ~0x74=0x8B
-            nvram[13] <= 16'h8B00;
+            nvram[2]  <= 16'h04E8; // IF=2 internal floppies + 9600 8N1 serial/printer defaults
+            nvram[3]  <= 16'h2001; // IW=1 internal Winchester + bits 15:13=1 (BIOS F000:C40B check)
+            // sum(bytes 0..25) = 0x01+0x7F+0x01+0xEB+0xE8+0x04+0x01+0x20 = 0x279 -> low8=0x79 -> ~0x79=0x86
+            nvram[13] <= 16'h8600;
         end else if (soft_rst) begin
             irq_8c_pulse <= 1'b0;
             irq_8f_pulse <= 1'b0;

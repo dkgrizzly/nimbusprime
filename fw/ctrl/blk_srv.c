@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PanoNimbus Block Server: WD2793 Floppy (DDR3 PCM/Raw) & 64 MB DDR3 SASI RAMDisk
+/* PanoNimbus Block Server: WD2793 Floppy (DDR3 PCM/Raw) & 64 MB DDR3 SASI Winchester Cache
  * Features:
  *   - 128-bit (4-word) bursted DDR3 copy/zero helpers
  *   - Lazy demand-paged + idle background loading from MicroSD / USB MSC
  *   - Per-sector write-back dirty cache (1.5 s idle flush)
  *   - Sparse cluster checkpoint cache for O(1) seeks
  *   - Complete HDFORM / Xebec S1410 / SCSI-1 SASI command set
- *   - Mode 0 (default): 2 x 32 MB LUNs (65535 secs each, MS-DOS 3.10C FAT16)
- *   - Mode 1:           1 x 64 MB LUN 0 (131072 secs, MS-DOS 3.31+ / raw SASI) */
+ *   - File-backed LUN 0 (up to 64 MB / 131072 sectors from SD, USB MSC, or TFTP) */
 
 #include "fat_fs.h"
 #include "regs.h"
@@ -309,7 +308,6 @@ static uint32_t    sasi_rem_blks;
 static uint8_t     sasi_is_write;
 static uint8_t     sasi_data_mode; /* 0=disk, 1=discard, 2=diag_buf_write */
 static uint8_t     sasi_sense_key;
-static uint32_t    sasi_custom_lun0_secs;
 static uint8_t     sasi_diag_buf[512] __attribute__((aligned(4)));
 
 static disk_slot_t g_wb[3]; /* 0=A:, 1=B:, 2=SASI */
@@ -324,7 +322,7 @@ static uint32_t slot_ddr_base(uint8_t slot)
 {
     return (slot == 0u) ? DDR2_FLOPPY_A
          : (slot == 1u) ? DDR2_FLOPPY_B
-         : DDR2_RAMDISK;
+         : DDR2_SASI_CACHE;
 }
 
 static uint8_t *wb_bm_ptr(uint8_t slot)
@@ -752,102 +750,32 @@ static void copy_name(char *dst, const char *src, uint32_t cap)
     dst[k] = '\0';
 }
 
-/* Fast (<10 ms) FAT16 MBR + BPB + zeroed FAT/root initialization for one SASI LUN */
-static void blk_ramdisk_init_fat16(uint8_t lun)
-{
-    uint32_t base = DDR2_RAMDISK + ((lun != 0u) ? RAMDISK_LUN_BYTES : 0u);
-    uint32_t total_secs = (g_pn.ramdisk_mode != 0u) ? RAMDISK_SECTORS : RAMDISK_LUN32_SEC;
-    uint32_t part_secs = total_secs - 1u;
-    uint8_t  sec[512] __attribute__((aligned(4)));
-
-    for (uint32_t i = 0u; i < 512u; ++i)
-        sec[i] = 0u;
-
-    /* MBR Partition Entry 0 at 0x1BE */
-    uint8_t *pe = sec + 0x1BEu;
-    pe[0] = 0x80u;
-    pe[1] = 0u; pe[2] = 2u; pe[3] = 0u;
-    pe[4] = (part_secs > 65535u) ? 0x06u : 0x04u;
-    pe[5] = 3u; pe[6] = 17u; pe[7] = 0xFEu;
-    put_le32(pe + 8u, 1u);
-    put_le32(pe + 12u, part_secs);
-    sec[510] = 0x55u;
-    sec[511] = 0xAAu;
-    ddr_copy_to_ddr(base, sec, 512u);
-
-    /* FAT16 Volume Boot Record (BPB) at LBA 1 */
-    for (uint32_t i = 0u; i < 512u; ++i)
-        sec[i] = 0u;
-    sec[0] = 0xEBu; sec[1] = 0x3Cu; sec[2] = 0x90u;
-    static const uint8_t oem[8] = {'P','A','N','O','N','M','B','S'};
-    for (uint32_t i = 0u; i < 8u; ++i) sec[3u + i] = oem[i];
-
-    uint8_t  spc = 64u;
-    uint16_t spf = (part_secs > 65535u) ? 16u : 8u;
-    put_le16(sec + 11u, 512u);
-    sec[13] = spc;
-    put_le16(sec + 14u, 1u);
-    sec[16] = 2u;
-    put_le16(sec + 17u, 512u);
-    if (part_secs <= 65535u) {
-        put_le16(sec + 19u, (uint16_t)part_secs);
-    } else {
-        put_le16(sec + 19u, 0u);
-        put_le32(sec + 32u, part_secs);
-    }
-    sec[21] = 0xF8u;
-    put_le16(sec + 22u, spf);
-    put_le16(sec + 24u, 17u);
-    put_le16(sec + 26u, 4u);
-    put_le32(sec + 28u, 1u);
-    sec[510] = 0x55u;
-    sec[511] = 0xAAu;
-    ddr_copy_to_ddr(base + 512u, sec, 512u);
-
-    uint32_t meta_secs = (uint32_t)spf * 2u + 32u;
-    ddr_zero_words(base + (2u << 9), meta_secs << 9);
-
-    uint32_t fat1 = base + (2u << 9);
-    uint32_t fat2 = base + ((2u + spf) << 9);
-    REG32(fat1) = 0xFFFFFFF8u;
-    REG32(fat2) = 0xFFFFFFF8u;
-}
-
-void blk_ramdisk_format_all(void)
+void blk_eject_sasi(void)
 {
     (void)blk_flush_drive(2u);
     wb_clear_slot(2u);
-    sasi_custom_lun0_secs = 0u;
-    g_pn.sasi_src         = 0u;
-    g_pn.sasi_name[0]     = '\0';
-    if (g_pn.ramdisk_mode != 0u) {
-        blk_ramdisk_init_fat16(0u);
-    } else {
-        blk_ramdisk_init_fat16(0u);
-        blk_ramdisk_init_fat16(1u);
-    }
-    g_pn.sasi_sectors = RAMDISK_SECTORS;
-}
-
-void blk_ramdisk_set_mode(uint8_t mode_1x64)
-{
-    g_pn.ramdisk_mode = mode_1x64 ? 1u : 0u;
-    blk_ramdisk_format_all();
+    g_pn.sasi_sectors = 0u;
+    g_pn.sasi_dirty   = 0u;
+    g_pn.sasi_src     = 0u;
+    g_pn.sasi_name[0] = '\0';
 }
 
 void blk_init(void)
 {
-    sasi_cur_base         = DDR2_RAMDISK;
-    sasi_cur_lba          = 0u;
-    sasi_lun_secs         = RAMDISK_LUN32_SEC;
-    sasi_rem_blks         = 0u;
-    sasi_is_write         = 0u;
-    sasi_data_mode        = 0u;
-    sasi_sense_key        = 0u;
-    sasi_custom_lun0_secs = 0u;
+    sasi_cur_base     = DDR2_SASI_CACHE;
+    sasi_cur_lba      = 0u;
+    sasi_lun_secs     = 0u;
+    sasi_rem_blks     = 0u;
+    sasi_is_write     = 0u;
+    sasi_data_mode    = 0u;
+    sasi_sense_key    = 0u;
     for (uint32_t i = 0u; i < 512u; ++i)
         sasi_diag_buf[i] = 0u;
-    blk_ramdisk_format_all();
+    wb_clear_slot(2u);
+    g_pn.sasi_sectors = 0u;
+    g_pn.sasi_dirty   = 0u;
+    g_pn.sasi_src     = 0u;
+    g_pn.sasi_name[0] = '\0';
 }
 
 int blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, const char *name)
@@ -999,28 +927,96 @@ int blk_create_blank_floppy(uint8_t drv)
     return 0;
 }
 
-int blk_mount_sasi_from_ddr2(uint32_t byte_len)
+static uint16_t g_sasi_trace_rem = 0u;
+
+int blk_mount_sasi_from_ddr2(uint32_t byte_len, const char *name)
 {
     (void)blk_flush_drive(2u);
     wb_clear_slot(2u);
     uint32_t secs = byte_len >> 9;
     if (secs == 0u)
         return -1;
-    if (secs > RAMDISK_SECTORS)
-        secs = RAMDISK_SECTORS;
-    sasi_custom_lun0_secs = secs;
-    g_pn.sasi_sectors     = secs;
+    if (secs > SASI_CACHE_SECTORS)
+        secs = SASI_CACHE_SECTORS;
+    g_pn.sasi_sectors = secs;
+    g_pn.sasi_dirty   = 0u;
+    g_pn.sasi_src     = 0u;
+    copy_name(g_pn.sasi_name, (name && name[0]) ? name : "SASI.IMG", sizeof(g_pn.sasi_name));
     return 0;
+}
+
+static uint8_t  g_sasi_last_cdb[6];
+static uint8_t  g_sasi_log_cdb = 0u;
+
+static void sasi_puthex8(uint8_t v)
+{
+    static const char hx[16] = "0123456789ABCDEF";
+    uart_putc(hx[(v >> 4) & 0xFu]);
+    uart_putc(hx[v & 0xFu]);
+}
+
+static void sasi_puthex16(uint16_t v)
+{
+    sasi_puthex8((uint8_t)(v >> 8));
+    sasi_puthex8((uint8_t)v);
+}
+
+static void sasi_dump_sec0_rows(uint32_t base, const char *tag, uint32_t nrows)
+{
+    for (uint32_t r = 0u; r < nrows; ++r) {
+        uint32_t off = r << 4;
+        uart_puts(tag);
+        sasi_puthex8((uint8_t)off);
+        uart_putc(':');
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            uart_putc(' ');
+            sasi_puthex8(REG8(base + off + i));
+        }
+        uart_putc('\n');
+    }
+}
+
+void blk_dump_diag(void)
+{
+    uart_puts("[DIAG] NVRAM:");
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        uart_putc(' ');
+        sasi_puthex16((uint16_t)(NMB_NVRAM(i) & 0xFFFFu));
+    }
+    uart_puts("\n[DIAG] SASI ops=0x");
+    uart_puthex(g_pn.sasi_ops);
+    uart_puts(" secs=0x");
+    uart_puthex(g_pn.sasi_sectors);
+    uart_puts(" src=0x");
+    uart_puthex(g_pn.sasi_src);
+    uart_puts(" name=");
+    uart_puts(g_pn.sasi_name[0] ? g_pn.sasi_name : "(none)");
+    uart_puts("\n");
+
+    if (g_pn.sasi_sectors != 0u) {
+        if (g_wb[2].lazy_active && !slot_is_loaded(2u, 0u))
+            (void)slot_load_one_sector(2u, 0u);
+        sasi_dump_sec0_rows(DDR2_SASI_CACHE, "[DIAG] SEC0 ", 4u);
+        uart_puts("[DIAG] SEC0 1FE: ");
+        sasi_puthex8(REG8(DDR2_SASI_CACHE + 0x1FEu));
+        uart_putc(' ');
+        sasi_puthex8(REG8(DDR2_SASI_CACHE + 0x1FFu));
+        uart_putc('\n');
+        if (g_wb[2].lazy_active && !slot_is_loaded(2u, 1u))
+            (void)slot_load_one_sector(2u, 1u);
+        sasi_dump_sec0_rows(DDR2_SASI_CACHE + 512u, "[DIAG] SEC1 ", 4u);
+    }
+    g_sasi_trace_rem = 48u;
 }
 
 int blk_mount_sasi_lazy(uint8_t dev, uint32_t first_clus,
                         uint32_t file_size, const char *name)
 {
     uint32_t secs = file_size >> 9;
-    if (first_clus < 2u || secs == 0u || file_size > RAMDISK_BYTES)
+    if (first_clus < 2u || secs == 0u || file_size > SASI_CACHE_BYTES)
         return -1;
-    if (secs > RAMDISK_SECTORS)
-        secs = RAMDISK_SECTORS;
+    if (secs > SASI_CACHE_SECTORS)
+        secs = SASI_CACHE_SECTORS;
 
     (void)blk_flush_drive(2u);
     wb_clear_slot(2u);
@@ -1042,10 +1038,9 @@ int blk_mount_sasi_lazy(uint8_t dev, uint32_t first_clus,
     s->last_io_us  = SYS_TIME_LO;
     slot_init_clus_cache(s);
 
-    sasi_custom_lun0_secs = secs;
-    g_pn.sasi_sectors     = secs;
-    g_pn.sasi_dirty       = 0u;
-    g_pn.sasi_src         = (dev == FAT_DEV_USB) ? 2u : 1u;
+    g_pn.sasi_sectors = secs;
+    g_pn.sasi_dirty   = 0u;
+    g_pn.sasi_src     = (dev == FAT_DEV_USB) ? 2u : 1u;
     copy_name(g_pn.sasi_name, name, sizeof(g_pn.sasi_name));
     return 0;
 }
@@ -1140,6 +1135,24 @@ static void serve_fdc(uint32_t st)
 
 static void sasi_send_resp(uint8_t phase, uint16_t len, uint8_t status, uint8_t more)
 {
+    if (g_sasi_log_cdb) {
+        g_sasi_log_cdb = 0u;
+        if (g_sasi_trace_rem > 0u) {
+            g_sasi_trace_rem--;
+            uart_puts("[SASI] CDB");
+            for (uint32_t i = 0u; i < 6u; ++i) {
+                uart_putc(' ');
+                sasi_puthex8(g_sasi_last_cdb[i]);
+            }
+            uart_puts(" -> p");
+            uart_putc((char)('0' + (phase & 7u)));
+            uart_puts(" l");
+            sasi_puthex16(len);
+            uart_puts(" s");
+            sasi_puthex8(status);
+            uart_putc('\n');
+        }
+    }
     NMB_SASI_RESP = ((uint32_t)(phase & 7u))
                   | (((uint32_t)(len & 0x3FFu)) << 3)
                   | (((uint32_t)status) << 13)
@@ -1148,7 +1161,7 @@ static void sasi_send_resp(uint8_t phase, uint16_t len, uint8_t status, uint8_t 
 
 static int sasi_load_sector_to_buf(uint32_t base_addr, uint32_t lba)
 {
-    if (sasi_custom_lun0_secs != 0u && g_wb[2].lazy_active) {
+    if (g_pn.sasi_sectors != 0u && g_wb[2].lazy_active) {
         if (!slot_is_loaded(2u, lba)) {
             if (slot_load_one_sector(2u, lba) != 0)
                 return -1;
@@ -1168,24 +1181,10 @@ static int sasi_resolve_lun(uint8_t lun, uint32_t *base_out, uint32_t *secs_out)
 {
     if (g_pn.sasi_sectors == 0u)
         return -1;
-    if (sasi_custom_lun0_secs != 0u) {
-        if (lun != 0u)
-            return -2;
-        *base_out = DDR2_RAMDISK;
-        *secs_out = sasi_custom_lun0_secs;
-        return 0;
-    }
-    if (g_pn.ramdisk_mode != 0u) {
-        if (lun != 0u)
-            return -2;
-        *base_out = DDR2_RAMDISK;
-        *secs_out = RAMDISK_SECTORS;
-        return 0;
-    }
-    if (lun > 1u)
+    if (lun != 0u)
         return -2;
-    *base_out = DDR2_RAMDISK + ((lun != 0u) ? RAMDISK_LUN_BYTES : 0u);
-    *secs_out = RAMDISK_LUN32_SEC;
+    *base_out = DDR2_SASI_CACHE;
+    *secs_out = g_pn.sasi_sectors;
     return 0;
 }
 
@@ -1193,7 +1192,7 @@ static int sasi_resolve_lun(uint8_t lun, uint32_t *base_out, uint32_t *secs_out)
  * (Xebec 0x0C, or controller-type-2 opcode at sec0[0x21] such as 0x10 / 0x15 / 0xC2). */
 static uint16_t sasi_bios_init_param_len(uint32_t lun_base, uint8_t op, uint16_t fallback)
 {
-    if (sasi_custom_lun0_secs != 0u && lun_base == DDR2_RAMDISK &&
+    if (g_pn.sasi_sectors != 0u && lun_base == DDR2_SASI_CACHE &&
         g_wb[2].lazy_active && !slot_is_loaded(2u, 0u)) {
         (void)slot_load_one_sector(2u, 0u);
     }
@@ -1226,6 +1225,9 @@ static void serve_sasi_cdb(void)
 
     uint8_t op  = cdb[0];
     uint8_t lun = (uint8_t)((cdb[1] >> 5) & 0x07u);
+    for (uint32_t i = 0u; i < 6u; ++i)
+        g_sasi_last_cdb[i] = cdb[i];
+    g_sasi_log_cdb = 1u;
 
     /* REQUEST SENSE (works even after an invalid-LUN error) */
     if (op == 0x03u) {
@@ -1250,7 +1252,7 @@ static void serve_sasi_cdb(void)
         return;
     }
 
-    uint32_t lun_base = DDR2_RAMDISK;
+    uint32_t lun_base = DDR2_SASI_CACHE;
     uint32_t lun_secs = 0u;
     int lun_rc = sasi_resolve_lun(lun, &lun_base, &lun_secs);
     if (lun_rc < 0) {
@@ -1266,9 +1268,7 @@ static void serve_sasi_cdb(void)
         sasi_sense_key = 0u;
         sasi_send_resp(4u, 0u, 0x00u, 0u);
     } else if (op == 0x04u) {
-        /* FORMAT UNIT: re-init RAMDisk FAT16 if no custom .img; handle SCSI FmtData */
-        if (sasi_custom_lun0_secs == 0u)
-            blk_ramdisk_init_fat16(lun);
+        /* FORMAT UNIT: accept optional SCSI FmtData parameter header */
         sasi_sense_key = 0u;
         if ((cdb[1] & 0x10u) != 0u) {
             sasi_is_write  = 1u;
@@ -1362,7 +1362,7 @@ static void serve_sasi_cdb(void)
         static const uint8_t inq[36] = {
             0x00, 0x00, 0x01, 0x01, 31, 0, 0, 0,
             'P','a','n','o','N','i','m','b',
-            'S','A','S','I',' ','R','A','M','D','i','s','k',' ','6','4','M',
+            'S','A','S','I',' ','W','i','n','c','h','e','s','t','e','r',' ',
             '0','2','0','0'
         };
         uint16_t len = (cdb[4] < 36u) ? (uint16_t)cdb[4] : 36u;
@@ -1463,7 +1463,7 @@ static void serve_sasi_data(void)
     }
     if (sasi_is_write) {
         sasi_store_buf_to_sector(sasi_cur_base, sasi_cur_lba);
-        if (sasi_custom_lun0_secs != 0u) {
+        if (g_pn.sasi_sectors != 0u) {
             slot_mark_loaded(2u, sasi_cur_lba);
             wb_mark_dirty(2u, sasi_cur_lba);
             g_wb[2].last_io_us = SYS_TIME_LO;

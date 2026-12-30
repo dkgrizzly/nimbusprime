@@ -199,20 +199,55 @@ int spi_load_bios_slot(uint8_t slot)
 
 /* PNCF Persistent ER59256 NVRAM + Config Sector:
  *   v2 (48 B): [0..3]=PNCF_MAGIC, [4]=ver(2), [5]=bios_slot,
- *              [6]=flags(bit0=pace_8mhz, bit1=ram_1536k, bit2=ramdisk_mode, bit3=fpu_en, bit4=util_en),
+ *              [6]=flags(bit0=pace_8mhz, bit1=ram_1536k, bit2=reserved(0), bit3=fpu_en, bit4=util_en),
  *              [7]=audio(bit7=mute, bits3:0=atten 0..15),
  *              [8..39]=16 x uint16_t NVRAM words, [40..43]=0, [44..47]=FNV-1a(0..43)
  *   v1 (44 B): backward-compatible load (checksum at [40..43]) */
 static const uint16_t k_default_nvram[16] = {
+    0x7F01u, 0xEB01u, 0x04E8u, 0x2001u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x8600u, 0x0000u, 0x0000u,
+};
+
+static const uint16_t k_legacy_nvram[16] = {
     0x7F01u, 0xEB01u, 0x00E8u, 0x2000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
     0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x8B00u, 0x0000u, 0x0000u,
 };
 
+static uint16_t g_nvram_shadow[16] = {
+    0x7F01u, 0xEB01u, 0x04E8u, 0x2001u, 0x0000u, 0x0000u, 0x0000u, 0x0000u,
+    0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x0000u, 0x8600u, 0x0000u, 0x0000u,
+};
+
+static int nvram_is_legacy_default(void)
+{
+    for (uint32_t i = 0; i < 16u; ++i) {
+        if (g_nvram_shadow[i] != k_legacy_nvram[i])
+            return 0;
+    }
+    return 1;
+}
+
+void spi_apply_nvram_to_hw(void)
+{
+    for (uint32_t i = 0; i < 16u; ++i)
+        NMB_NVRAM(i) = g_nvram_shadow[i];
+    NMB_NV_CLR_DIRTY = 1u;
+}
+
+void spi_sync_nvram_from_hw(void)
+{
+    if ((NMB_CTRL & NMB_CTRL_HOLD_RST) != 0u)
+        return;
+    for (uint32_t i = 0; i < 16u; ++i)
+        g_nvram_shadow[i] = (uint16_t)(NMB_NVRAM(i) & 0xFFFFu);
+}
+
 void spi_reset_nvram_defaults(void)
 {
     for (uint32_t i = 0; i < 16u; ++i)
-        NMB_NVRAM(i) = k_default_nvram[i];
-    NMB_NV_CLR_DIRTY = 1u;
+        g_nvram_shadow[i] = k_default_nvram[i];
+    if ((NMB_CTRL & NMB_CTRL_HOLD_RST) == 0u)
+        spi_apply_nvram_to_hw();
     uart_puts("[SPI] Reset ER59256 NVRAM to defaults\n");
 }
 
@@ -224,28 +259,38 @@ void spi_load_nvram_and_cfg(void)
         g_pn.bios_slot    = buf[5];
         g_pn.pace_8mhz    = (buf[6] & 0x01u) ? 1u : 0u;
         g_pn.ram_1536k    = (buf[6] & 0x02u) ? 1u : 0u;
-        g_pn.ramdisk_mode = (buf[6] & 0x04u) ? 1u : 0u;
         g_pn.fpu_en       = (buf[6] & 0x08u) ? 1u : 0u;
         g_pn.util_en      = (buf[6] & 0x10u) ? 1u : 0u;
         g_pn.audio_mute   = (buf[7] & 0x80u) ? 1u : 0u;
         g_pn.audio_atten  = (uint8_t)(buf[7] & 0x0Fu);
-        for (uint32_t i = 0; i < 16u; ++i) {
-            uint16_t w = (uint16_t)buf[8u + i * 2u] | ((uint16_t)buf[9u + i * 2u] << 8);
-            NMB_NVRAM(i) = w;
+        for (uint32_t i = 0; i < 16u; ++i)
+            g_nvram_shadow[i] = (uint16_t)buf[8u + i * 2u] | ((uint16_t)buf[9u + i * 2u] << 8);
+        if (nvram_is_legacy_default()) {
+            spi_reset_nvram_defaults();
+            spi_save_nvram_and_cfg();
+            uart_puts("[SPI] Migrated legacy NVRAM (IF=2, IW=1)\n");
+        } else {
+            uart_puts("[SPI] Loaded PNCF v2 NVRAM & config\n");
         }
-        NMB_NV_CLR_DIRTY = 1u;
-        uart_puts("[SPI] Loaded PNCF v2 NVRAM & config\n");
+        if ((NMB_CTRL & NMB_CTRL_HOLD_RST) == 0u)
+            spi_apply_nvram_to_hw();
     } else if (rd_le32(buf) == PNCF_MAGIC && buf[4] == 1u && rd_le32(buf + 40u) == calc_sum32(buf, 40u)) {
         g_pn.bios_slot = buf[5];
         g_pn.pace_8mhz = (buf[6] & 1u) ? 1u : 0u;
         g_pn.ram_1536k = (buf[6] & 2u) ? 1u : 0u;
-        for (uint32_t i = 0; i < 16u; ++i) {
-            uint16_t w = (uint16_t)buf[8u + i * 2u] | ((uint16_t)buf[9u + i * 2u] << 8);
-            NMB_NVRAM(i) = w;
+        for (uint32_t i = 0; i < 16u; ++i)
+            g_nvram_shadow[i] = (uint16_t)buf[8u + i * 2u] | ((uint16_t)buf[9u + i * 2u] << 8);
+        if (nvram_is_legacy_default()) {
+            spi_reset_nvram_defaults();
+            spi_save_nvram_and_cfg();
+            uart_puts("[SPI] Migrated legacy NVRAM (IF=2, IW=1)\n");
+        } else {
+            uart_puts("[SPI] Loaded PNCF NVRAM & config\n");
         }
-        NMB_NV_CLR_DIRTY = 1u;
-        uart_puts("[SPI] Loaded PNCF NVRAM & config\n");
+        if ((NMB_CTRL & NMB_CTRL_HOLD_RST) == 0u)
+            spi_apply_nvram_to_hw();
     } else {
+        spi_reset_nvram_defaults();
         uart_puts("[SPI] Using default ER59256 NVRAM\n");
     }
 }
@@ -253,17 +298,17 @@ void spi_load_nvram_and_cfg(void)
 void spi_save_nvram_and_cfg(void)
 {
     uint8_t buf[48];
+    spi_sync_nvram_from_hw();
     wr_le32(buf, PNCF_MAGIC);
     buf[4] = 2u;
     buf[5] = g_pn.bios_slot;
     buf[6] = (uint8_t)((g_pn.pace_8mhz    ? 0x01u : 0u)
                      | (g_pn.ram_1536k    ? 0x02u : 0u)
-                     | (g_pn.ramdisk_mode ? 0x04u : 0u)
                      | (g_pn.fpu_en       ? 0x08u : 0u)
                      | (g_pn.util_en      ? 0x10u : 0u));
     buf[7] = (uint8_t)((g_pn.audio_mute ? 0x80u : 0u) | (g_pn.audio_atten & 0x0Fu));
     for (uint32_t i = 0; i < 16u; ++i) {
-        uint16_t w = (uint16_t)(NMB_NVRAM(i) & 0xFFFFu);
+        uint16_t w = g_nvram_shadow[i];
         buf[8u + i * 2u] = (uint8_t)(w & 0xFFu);
         buf[9u + i * 2u] = (uint8_t)(w >> 8);
     }
