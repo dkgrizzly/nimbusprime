@@ -454,6 +454,7 @@ module nimbus_core #(
     nimbus_irq_ctrl u_irq (
         .clk              (clk),
         .rst_n            (cpu_rst_n),
+        .soft_rst         (mcu80_rdata[7]),
         .reg92_wr         (io_wr_any && dec_reg92),
         .reg92_wdata      (io_wdata_any[7:0]),
         .reg92_rdata      (reg92_rdata),
@@ -473,6 +474,7 @@ module nimbus_core #(
     nimbus_ipc u_ipc (
         .clk            (clk),
         .rst_n          (cpu_rst_n),
+        .soft_rst       (mcu80_rdata[7]),
         .io_rd          (io_rd_any && dec_ipc),
         .io_wr          (io_wr_any && dec_ipc),
         .io_is_cmd      (io_addr_any[1]),
@@ -491,6 +493,7 @@ module nimbus_core #(
     nimbus_sio u_sio (
         .clk             (clk),
         .rst_n           (cpu_rst_n),
+        .soft_rst        (mcu80_rdata[7]),
         .io_rd           (io_rd_any && dec_sio),
         .io_wr           (io_wr_any && dec_sio),
         .io_addr         (io_addr_any[2:0]),

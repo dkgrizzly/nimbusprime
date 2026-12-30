@@ -20,8 +20,9 @@ module tb_nimbus_m1_unit;
     wire [15:0] host_nv_rdata;
     wire       nvram_dirty;
 
+    reg        soft_rst = 1'b0;
     nimbus_ipc u_ipc (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .soft_rst(soft_rst),
         .io_rd(ipc_rd), .io_wr(ipc_wr), .io_is_cmd(ipc_is_cmd),
         .io_wdata(ipc_wdata), .io_rdata(ipc_rdata),
         .irq_8c_pulse(ipc_irq_8c), .irq_8f_pulse(ipc_irq_8f),
@@ -45,7 +46,7 @@ module tb_nimbus_m1_unit;
     wire [7:0] chb_tx;
 
     nimbus_sio u_sio (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .soft_rst(soft_rst),
         .io_rd(sio_rd), .io_wr(sio_wr), .io_addr(sio_addr),
         .io_wdata(sio_wdata), .io_rdata(sio_rdata),
         .irq_req(sio_irq_req), .irq_vec(sio_irq_vec), .irq_ack(sio_irq_ack),
@@ -64,7 +65,7 @@ module tb_nimbus_m1_unit;
     reg        int0_ack = 1'b0;
 
     nimbus_irq_ctrl u_irq (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .soft_rst(soft_rst),
         .reg92_wr(reg92_wr), .reg92_wdata(reg92_wdata), .reg92_rdata(reg92_rdata),
         .disk_irq_level(disk_irq), .mouse_irq_pulse(mouse_pulse), .mouse_irq_vec(mouse_vec),
         .ipc_irq_8c_pulse(ipc_irq_8c), .ipc_irq_8f_pulse(ipc_irq_8f),
@@ -320,7 +321,79 @@ module tb_nimbus_m1_unit;
             $finish(1);
         end
 
-        $display("PASS: PanoNimbus M1 unit test (IPC/NVRAM + Z80-SIO + $0092 IRQ + PCB186 HW DMA1 + $0080 MMU/L1 Cache)");
+        // --- Test 5: Warm-reboot soft_rst (mcu80[7]) & PCB Poll Register ($FF24) ---
+        // Modify NVRAM[1] via host port to verify soft_rst preserves NVRAM contents
+        host_nv_wr <= 1'b1; host_nv_addr <= 4'd1; host_nv_wdata <= 16'hBEEF;
+        @(posedge clk);
+        host_nv_wr <= 1'b0;
+        // Leave stale IPC RX, reg92, and SIO state active
+        reg92_wr <= 1'b1; reg92_wdata <= 8'h19; @(posedge clk); reg92_wr <= 1'b0;
+        ipc_wr <= 1'b1; ipc_is_cmd <= 1'b1; ipc_wdata <= 8'hE0; @(posedge clk); ipc_wr <= 1'b0;
+        @(posedge clk);
+        // Pulse warm-reboot soft_rst
+        soft_rst <= 1'b1;
+        repeat (4) @(posedge clk);
+        soft_rst <= 1'b0;
+        @(posedge clk); #1;
+        if (reg92_rdata !== 8'h00 || int0_req !== 1'b0) begin
+            $display("FAIL: soft_rst did not clear irq_ctrl (reg92=%h int0_req=%b)", reg92_rdata, int0_req);
+            $finish(1);
+        end
+        host_nv_addr <= 4'd1; #1;
+        if (host_nv_rdata !== 16'hBEEF) begin
+            $display("FAIL: soft_rst corrupted NVRAM[1] got 0x%04x", host_nv_rdata);
+            $finish(1);
+        end
+        // Re-enable IPC IRQ and confirm 0xFF + 0xE0 returns 0xE1 with IRQ 0x8C
+        reg92_wr <= 1'b1; reg92_wdata <= 8'h10; @(posedge clk); reg92_wr <= 1'b0;
+        ipc_wr <= 1'b1; ipc_is_cmd <= 1'b1; ipc_wdata <= 8'hFF; @(posedge clk); ipc_wr <= 1'b0;
+        @(posedge clk); #1;
+        if (!int0_req || int0_vec !== 8'h8C) begin
+            $display("FAIL: post-soft_rst IPC 0xFF IRQ failed req=%b vec=0x%02x", int0_req, int0_vec);
+            $finish(1);
+        end
+        int0_ack <= 1'b1; @(posedge clk); int0_ack <= 1'b0;
+        ipc_wr <= 1'b1; ipc_is_cmd <= 1'b1; ipc_wdata <= 8'hE0; @(posedge clk); ipc_wr <= 1'b0;
+        @(posedge clk); #1;
+        if (!int0_req || int0_vec !== 8'h8C) begin
+            $display("FAIL: post-soft_rst IPC 0xE0 IRQ failed req=%b vec=0x%02x", int0_req, int0_vec);
+            $finish(1);
+        end
+        int0_ack <= 1'b1; @(posedge clk); int0_ack <= 1'b0;
+        ipc_is_cmd <= 1'b0; #1;
+        if (ipc_rdata !== 8'hE1) begin
+            $display("FAIL: post-soft_rst IPC presence expected 0xE1, got 0x%02x", ipc_rdata);
+            $finish(1);
+        end
+
+        // Verify PCB186 Poll Register ($FF24) reports bit 15 and drains BOTH stale in-service (0x10)
+        // AND pending DMA1 TC IRQ (0x0B) via the BIOS F000:0070 Poll + EOI (0x8000) loop
+        pcb_wr <= 1'b1; pcb_addr <= 8'h2C; pcb_wdata <= 16'h0010; @(posedge clk); // Force in-service bit 4
+        pcb_wr <= 1'b0;
+        pcb_rd <= 1'b1; pcb_addr <= 8'h24; #1;
+        if (pcb_rdata[15] !== 1'b1) begin
+            $display("FAIL: PCB $FF24 expected bit15=1 with inserv=0x10, got 0x%04x", pcb_rdata);
+            $fatal(1);
+        end
+        pcb_rd <= 1'b0; @(posedge clk);
+        pcb_wr <= 1'b1; pcb_addr <= 8'h22; pcb_wdata <= 16'h8000; @(posedge clk); // Drain inserv[4]
+        pcb_wr <= 1'b0;
+        pcb_rd <= 1'b1; pcb_addr <= 8'h24; #1;
+        if (pcb_rdata !== 16'h800B) begin
+            $display("FAIL: PCB $FF24 expected 0x800B (leftover DMA1 IRQ), got 0x%04x", pcb_rdata);
+            $fatal(1);
+        end
+        @(posedge clk); pcb_rd <= 1'b0; // poll_ack latches inserv[3] and clears d1_tc_irq
+        pcb_wr <= 1'b1; pcb_addr <= 8'h22; pcb_wdata <= 16'h8000; @(posedge clk); // Drain inserv[3]
+        pcb_wr <= 1'b0;
+        pcb_rd <= 1'b1; pcb_addr <= 8'h24; #1;
+        if (pcb_rdata[15] !== 1'b0) begin
+            $display("FAIL: PCB $FF24 expected bit15=0 after draining all IRQs, got 0x%04x", pcb_rdata);
+            $fatal(1);
+        end
+        pcb_rd <= 1'b0;
+
+        $display("PASS: PanoNimbus M1 unit test (IPC/NVRAM + Z80-SIO + $0092 IRQ + PCB186 HW DMA1/$FF24 + $0080 MMU/L1 Cache + soft_rst)");
         $finish(0);
     end
 endmodule

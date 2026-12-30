@@ -179,15 +179,13 @@ int spi_load_bios_slot(uint8_t slot)
 
     /* Hold 80186 in reset while streaming 64 KB BIOS into BRAM */
     NMB_CTRL |= NMB_CTRL_HOLD_RST;
-    uint8_t chunk[64];
+    uint8_t chunk[64] __attribute__((aligned(4)));
     uint32_t off = 0u;
     while (off < length) {
         uint32_t n = length - off;
         if (n > 64u) n = 64u;
         spi_flash_read(base + rel_off + off, chunk, n);
-        for (uint32_t i = 0; i < n; i += 4u) {
-            REG32(NMB_BIOS_DDR + off + i) = rd_le32(chunk + i);
-        }
+        ddr_copy_to_ddr(NMB_BIOS_DDR + off, chunk, n);
         off += n;
     }
 

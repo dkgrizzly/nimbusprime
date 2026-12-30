@@ -8,6 +8,7 @@
 module nimbus_ipc (
     input  wire        clk,
     input  wire        rst_n,
+    input  wire        soft_rst,
 
     // Nimbus CPU I/O interface ($00C0=Data, $00C2=Cmd/Status)
     input  wire        io_rd,
@@ -75,6 +76,20 @@ module nimbus_ipc (
             nvram[3]  <= 16'h2000; // Bits 15:13=1 (passes BIOS F000:C40B check)
             // sum(bytes 0..25) = 0x01+0x7F+0x01+0xEB+0xE8+0x00+0x00+0x20 = 0x174 -> low8=0x74 -> ~0x74=0x8B
             nvram[13] <= 16'h8B00;
+        end else if (soft_rst) begin
+            irq_8c_pulse <= 1'b0;
+            irq_8f_pulse <= 1'b0;
+            rx_rd        <= 2'd0;
+            rx_wr        <= 2'd0;
+            rx_cnt       <= 3'd0;
+            ipc_cmd      <= 8'h00;
+            ipc_arg      <= 8'h00;
+            ipc_state    <= 3'd0;
+            nv_word_idx  <= 4'd0;
+            if (host_dirty_clr)
+                nvram_dirty <= 1'b0;
+            if (host_nv_wr)
+                nvram[host_nv_addr] <= host_nv_wdata;
         end else begin
             irq_8c_pulse <= 1'b0;
             irq_8f_pulse <= 1'b0;

@@ -8,6 +8,7 @@
 module nimbus_sasi_if (
     input  wire        clk,
     input  wire        rst_n,
+    input  wire        soft_rst,
 
     // Nimbus CPU / DMA1 I/O interface ($0410-$0417 Ctrl/Stat, $0418-$041F Data)
     input  wire        io_rd,
@@ -107,7 +108,7 @@ module nimbus_sasi_if (
             PH_STATUS:   phase_bits = 8'hF8; // REQ | C/D | I/O | BSY | !MSG
             PH_MESSAGE:  phase_bits = 8'hF0; // REQ | C/D | I/O | BSY | MSG=0
             PH_HOST_WAIT:phase_bits = 8'h18; // BSY | !MSG (REQ=0 while host serves block)
-            default:     phase_bits = 8'h00; // BUS_FREE
+            default:     phase_bits = 8'h08; // BUS_FREE (!MSG=1 when MSG inactive)
         endcase
     end
 
@@ -118,10 +119,11 @@ module nimbus_sasi_if (
             io_rdata = stat_read;
         end else begin
             case (phase)
-                PH_DATA_IN: io_rdata = (buf_pos < buf_len) ? cpu_rd_byte : 8'h00;
-                PH_STATUS:  io_rdata = status_byte;
-                PH_MESSAGE: io_rdata = 8'h00;
-                default:    io_rdata = 8'hFF;
+                PH_BUS_FREE: io_rdata = sel_id;
+                PH_DATA_IN:  io_rdata = (buf_pos < buf_len) ? cpu_rd_byte : 8'h00;
+                PH_STATUS:   io_rdata = status_byte;
+                PH_MESSAGE:  io_rdata = 8'h00;
+                default:     io_rdata = 8'hFF;
             endcase
         end
     end
@@ -131,9 +133,22 @@ module nimbus_sasi_if (
         if (!rst_n) begin
             phase         <= PH_BUS_FREE;
             ctrl_reg      <= 8'h00;
-            sel_id        <= 8'h01;
+            sel_id        <= 8'h00;
             status_byte   <= 8'h00;
             for (ci = 0; ci < 10; ci = ci + 1) cdb[ci] <= 8'h00;
+            cdb_len       <= 4'd6;
+            cdb_idx       <= 4'd0;
+            buf_len       <= 10'd0;
+            buf_pos       <= 10'd0;
+            more_chunks   <= 1'b0;
+            wait_is_out   <= 1'b0;
+            host_cdb_req  <= 1'b0;
+            host_data_req <= 1'b0;
+        end else if (soft_rst) begin
+            phase         <= PH_BUS_FREE;
+            ctrl_reg      <= 8'h00;
+            sel_id        <= 8'h00;
+            status_byte   <= 8'h00;
             cdb_len       <= 4'd6;
             cdb_idx       <= 4'd0;
             buf_len       <= 10'd0;
@@ -182,7 +197,7 @@ module nimbus_sasi_if (
                     ctrl_reg <= io_wdata;
                     if (io_wdata[0]) begin // RST
                         phase         <= PH_BUS_FREE;
-                        sel_id        <= 8'h01;
+                        sel_id        <= 8'h00;
                         cdb_idx       <= 4'd0;
                         buf_len       <= 10'd0;
                         buf_pos       <= 10'd0;

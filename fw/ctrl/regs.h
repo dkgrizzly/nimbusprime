@@ -240,19 +240,30 @@ void     spi_load_nvram_and_cfg(void);
 void     spi_save_nvram_and_cfg(void);
 void     spi_reset_nvram_defaults(void);
 
+void     ddr_zero_words(uint32_t dst_addr, uint32_t bytes);
+void     ddr_copy_to_ddr(uint32_t dst_addr, const void *src, uint32_t bytes);
+void     ddr_copy_from_ddr(void *dst, uint32_t src_addr, uint32_t bytes);
+void     ddr_copy_ddr_to_ddr(uint32_t dst_addr, uint32_t src_addr, uint32_t bytes);
+
 void     blk_init(void);
 void     blk_ramdisk_format_all(void);
 void     blk_ramdisk_set_mode(uint8_t mode_1x64);
 int      blk_mount_floppy_from_buf(uint8_t drv, const uint8_t *src, uint32_t len, const char *name);
+int      blk_mount_floppy_lazy(uint8_t drv, uint8_t dev, uint32_t first_clus,
+                               uint32_t file_size, const char *name);
 void     blk_eject_floppy(uint8_t drv);
 int      blk_create_blank_floppy(uint8_t drv);
 int      blk_mount_sasi_from_ddr2(uint32_t byte_len);
+int      blk_mount_sasi_lazy(uint8_t dev, uint32_t first_clus,
+                             uint32_t file_size, const char *name);
+int      blk_ensure_loaded(uint8_t slot);
+uint8_t  blk_load_percent(uint8_t slot);
 void     blk_poll(void);
 
 void     fpu8087_init(void);
 void     fpu8087_poll(void);
 
-int      fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag);
+int      fat_automount(uint8_t dev, const char *src_tag);
 void     sd_card_init_and_scan(void);
 void     sd_card_rescan(void);
 int      sd_card_read_sector(uint32_t lba, uint8_t *dst512);

@@ -50,16 +50,52 @@ static int fat_read_sec(const fat_vol_t *vol, uint32_t lba, uint8_t *dst512)
     return vol->io.read_sec(lba, dst512);
 }
 
+/* Shared 1-sector FAT read cache (invalidated on mount, format, and writes) */
+static uint8_t   g_fat_cache_valid = 0u;
+static fat_dev_t g_fat_cache_dev   = FAT_DEV_SD;
+static uint32_t  g_fat_cache_lba   = 0u;
+static uint8_t   g_fat_cache_sec[512] __attribute__((aligned(4)));
+
+static void fat_cache_invalidate(void)
+{
+    g_fat_cache_valid = 0u;
+}
+
+static int fat_read_fat_sec(const fat_vol_t *vol, uint32_t lba, const uint8_t **out_ptr)
+{
+    if (g_fat_cache_valid && g_fat_cache_dev == vol->dev && g_fat_cache_lba == lba) {
+        *out_ptr = g_fat_cache_sec;
+        return 0;
+    }
+    if (fat_read_sec(vol, lba, g_fat_cache_sec) != 0) {
+        g_fat_cache_valid = 0u;
+        return -1;
+    }
+    g_fat_cache_valid = 1u;
+    g_fat_cache_dev   = vol->dev;
+    g_fat_cache_lba   = lba;
+    *out_ptr = g_fat_cache_sec;
+    return 0;
+}
+
 static int fat_write_sec(const fat_vol_t *vol, uint32_t lba, const uint8_t *src512)
 {
     if (!vol || !vol->io.write_sec || !src512)
         return -1;
+    fat_cache_invalidate();
     return vol->io.write_sec(lba, src512);
 }
 
 static uint32_t fat_clus_to_lba(const fat_vol_t *vol, uint32_t clus)
 {
     return vol->data_lba + (clus - 2u) * (uint32_t)vol->spc;
+}
+
+uint32_t fat_cluster_lba(const fat_vol_t *vol, uint32_t clus)
+{
+    if (!vol || !vol->valid || clus < 2u)
+        return 0u;
+    return fat_clus_to_lba(vol, clus);
 }
 
 static uint32_t fat_eoc_min(const fat_vol_t *vol)
@@ -74,13 +110,21 @@ static uint32_t fat_eoc_val(const fat_vol_t *vol)
 
 static uint32_t fat_get_entry(const fat_vol_t *vol, uint32_t clus)
 {
-    uint8_t sec[512];
+    const uint8_t *sec = 0;
     uint32_t off = vol->is_fat32 ? (clus * 4u) : (clus * 2u);
-    if (fat_read_sec(vol, vol->fat_lba + (off >> 9), sec) != 0)
+    if (fat_read_fat_sec(vol, vol->fat_lba + (off >> 9), &sec) != 0)
         return 0xFFFFFFFFu;
     if (vol->is_fat32)
         return fat_rd32(sec + (off & 511u)) & 0x0FFFFFFFu;
     return (uint32_t)fat_rd16(sec + (off & 511u));
+}
+
+uint32_t fat_next_cluster(const fat_vol_t *vol, uint32_t clus)
+{
+    if (!vol || !vol->valid || clus < 2u)
+        return 0u;
+    uint32_t nxt = fat_get_entry(vol, clus);
+    return (nxt >= 2u && nxt < fat_eoc_min(vol)) ? nxt : 0u;
 }
 
 static int fat_set_entry(const fat_vol_t *vol, uint32_t clus, uint32_t val)
@@ -90,6 +134,7 @@ static int fat_set_entry(const fat_vol_t *vol, uint32_t clus, uint32_t val)
     uint32_t rel_sec = off >> 9;
     uint32_t boff = off & 511u;
 
+    fat_cache_invalidate();
     for (uint32_t f = 0u; f < vol->nfats; ++f) {
         uint32_t lba = vol->fat_lba + f * vol->fat_sz + rel_sec;
         if (fat_read_sec(vol, lba, sec) != 0)
@@ -124,8 +169,7 @@ static uint32_t fat_alloc_cluster(fat_vol_t *vol)
         return 0u;
     uint32_t max_c = vol->total_clus + 2u;
     uint32_t start = (vol->alloc_hint >= 2u && vol->alloc_hint < max_c) ? vol->alloc_hint : 2u;
-    uint8_t sec[512];
-    uint32_t cached_sec = 0xFFFFFFFFu;
+    const uint8_t *sec = 0;
 
     for (uint32_t pass = 0u; pass < 2u; ++pass) {
         uint32_t lo = (pass == 0u) ? start : 2u;
@@ -133,11 +177,8 @@ static uint32_t fat_alloc_cluster(fat_vol_t *vol)
         for (uint32_t c = lo; c < hi; ++c) {
             uint32_t off = vol->is_fat32 ? (c * 4u) : (c * 2u);
             uint32_t rel = off >> 9;
-            if (rel != cached_sec) {
-                if (fat_read_sec(vol, vol->fat_lba + rel, sec) != 0)
-                    return 0u;
-                cached_sec = rel;
-            }
+            if (fat_read_fat_sec(vol, vol->fat_lba + rel, &sec) != 0)
+                return 0u;
             uint32_t v = vol->is_fat32 ? (fat_rd32(sec + (off & 511u)) & 0x0FFFFFFFu)
                                        : (uint32_t)fat_rd16(sec + (off & 511u));
             if (v == 0u) {
@@ -408,6 +449,7 @@ int fat_mount_dev(fat_vol_t *vol, fat_dev_t dev, const fat_blkdev_t *io)
 {
     if (!vol || !io || !io->read_sec)
         return -1;
+    fat_cache_invalidate();
     vol->valid = 0u;
     vol->dev   = dev;
     vol->io    = *io;
@@ -1357,6 +1399,7 @@ int fat_format_volume_dev(const fat_blkdev_t *io, uint8_t use_fat32,
 {
     if (!io || !io->read_sec || !io->write_sec || !io->get_sectors)
         return -1;
+    fat_cache_invalidate();
     uint32_t total_secs = io->get_sectors();
     uint32_t part_lba = (total_secs >= 8192u) ? 2048u : 63u;
     if (total_secs <= part_lba + 256u)
@@ -1573,7 +1616,7 @@ int fat_read_file_to_addr(const fat_vol_t *vol, uint32_t first_clus, uint32_t fs
     uint32_t dst = dst_addr;
     uint32_t c   = first_clus;
     uint32_t eoc = fat_eoc_min(vol);
-    uint8_t  sec[512];
+    uint8_t  sec[512] __attribute__((aligned(4)));
 
     while (rem > 0u && c >= 2u && c < eoc) {
         uint32_t base = fat_clus_to_lba(vol, c);
@@ -1581,9 +1624,7 @@ int fat_read_file_to_addr(const fat_vol_t *vol, uint32_t first_clus, uint32_t fs
             if (fat_read_sec(vol, base + s, sec) != 0)
                 return -1;
             uint32_t take = (rem > 512u) ? 512u : rem;
-            uint32_t words = (take + 3u) >> 2;
-            for (uint32_t w = 0u; w < words; ++w)
-                REG32(dst + (w << 2)) = fat_rd32(sec + (w << 2));
+            ddr_copy_to_ddr(dst, sec, take);
             dst += take;
             rem -= take;
         }
@@ -1602,15 +1643,13 @@ int fat_write_file_from_addr(const fat_vol_t *vol, uint32_t first_clus, uint32_t
     uint32_t src = src_addr;
     uint32_t c   = first_clus;
     uint32_t eoc = fat_eoc_min(vol);
-    uint8_t  sec[512];
+    uint8_t  sec[512] __attribute__((aligned(4)));
 
     while (rem > 0u && c >= 2u && c < eoc) {
         uint32_t base = fat_clus_to_lba(vol, c);
         for (uint32_t s = 0u; s < vol->spc && rem > 0u; ++s) {
             uint32_t take = (rem > 512u) ? 512u : rem;
-            uint32_t words = (take + 3u) >> 2;
-            for (uint32_t w = 0u; w < words; ++w)
-                fat_wr32(sec + (w << 2), REG32(src + (w << 2)));
+            ddr_copy_from_ddr(sec, src, take);
             if (fat_write_sec(vol, base + s, sec) != 0)
                 return -1;
             src += take;

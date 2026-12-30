@@ -58,6 +58,8 @@ int fat_rename(fat_vol_t *vol, uint32_t dir_clus, const char *old_name, const ch
 int fat_delete(fat_vol_t *vol, uint32_t dir_clus, const char *name);
 int fat_create_or_replace_file(fat_vol_t *vol, uint32_t dir_clus, const char *name,
                                uint32_t size, uint32_t *first_clus_out);
+uint32_t fat_cluster_lba(const fat_vol_t *vol, uint32_t clus);
+uint32_t fat_next_cluster(const fat_vol_t *vol, uint32_t clus);
 int fat_file_read_range(const fat_vol_t *vol, uint32_t first_clus, uint32_t file_size,
                         uint32_t byte_off, uint8_t *dst, uint32_t len);
 int fat_file_write_range(const fat_vol_t *vol, uint32_t first_clus, uint32_t file_size,

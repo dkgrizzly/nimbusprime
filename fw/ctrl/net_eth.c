@@ -431,10 +431,7 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
         uart_puts(" B)\n");
     } else if (tgt == TFTP_TGT_BIOS && byte_len <= 65536u) {
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
-        uint32_t words = (byte_len + 3u) >> 2;
-        for (uint32_t w = 0u; w < words; ++w) {
-            REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
-        }
+        ddr_copy_ddr_to_ddr(NMB_BIOS_DDR, DDR2_STAGING, (byte_len + 3u) & ~3u);
         nmb_reset_pulse();
         uart_puts("[NET] Loaded custom BIOS via Ethernet\n");
     } else if (tgt == TFTP_TGT_PNFW && byte_len > 16u && byte_len <= 0x3FFF0u) {
@@ -442,8 +439,24 @@ static void commit_uploaded_image(uint8_t tgt, uint32_t byte_len)
         uint32_t plen  = REG32(DDR2_STAGING + 4u);
         uint32_t sum   = REG32(DDR2_STAGING + 8u);
         uint32_t h = 0x811C9DC5u;
-        const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)(DDR2_STAGING + 16u);
-        for (uint32_t i = 0u; i < plen; ++i)
+        uint32_t paddr = DDR2_STAGING + 16u;
+        uint32_t rem = plen;
+        while (rem >= 16u) {
+            volatile const uint32_t *sp = (volatile const uint32_t *)(uintptr_t)paddr;
+            uint32_t w0 = sp[0], w1 = sp[1], w2 = sp[2], w3 = sp[3];
+            uint32_t ws[4] = { w0, w1, w2, w3 };
+            for (int j = 0; j < 4; ++j) {
+                uint32_t w = ws[j];
+                h = (h ^ (w & 0xFFu)) * 0x01000193u;
+                h = (h ^ ((w >> 8) & 0xFFu)) * 0x01000193u;
+                h = (h ^ ((w >> 16) & 0xFFu)) * 0x01000193u;
+                h = (h ^ ((w >> 24) & 0xFFu)) * 0x01000193u;
+            }
+            paddr += 16u;
+            rem -= 16u;
+        }
+        const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)paddr;
+        for (uint32_t i = 0u; i < rem; ++i)
             h = (h ^ p[i]) * 0x01000193u;
         if (magic != 0x504E4657u || plen != (byte_len - 16u) || h != sum) {
             uart_puts("[NET] Flashed PNFW ERR (bad hdr/sum)\n");
@@ -475,13 +488,11 @@ static void store_upload_bytes(uint8_t tgt, uint32_t off, const uint8_t *data, u
 {
     uint32_t base = (tgt == TFTP_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
     uint32_t max_len = (tgt == TFTP_TGT_SASI) ? RAMDISK_BYTES : DDR2_STAGING_MAX;
-    for (uint32_t i = 0u; i < len && (off + i) < max_len; ++i) {
-        uint32_t a = base + off + i;
-        uint32_t w = REG32(a & ~3u);
-        uint32_t sh = (a & 3u) << 3;
-        w = (w & ~(0xFFu << sh)) | ((uint32_t)data[i] << sh);
-        REG32(a & ~3u) = w;
-    }
+    if (off >= max_len || len == 0u)
+        return;
+    if (len > (max_len - off))
+        len = max_len - off;
+    ddr_copy_to_ddr(base + off, data, len);
 }
 
 static void handle_tftp(const uint8_t src_mac[6], const uint8_t src_ip[4],

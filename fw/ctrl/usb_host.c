@@ -726,7 +726,7 @@ static void usb_msc_ready_init(uint8_t verbose)
     if (sectors > 0u && blksz == 512u) {
         g_msc_sectors   = sectors;
         g_pn.usb_msc_ok = 1u;
-        (void)fat_automount(usb_msc_read_sector, "USB");
+        (void)fat_automount(1u, "USB");
         if (!verbose)
             kvm_osd_redraw();
     }

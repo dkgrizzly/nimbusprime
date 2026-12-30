@@ -593,56 +593,51 @@ static void mount_entry_to_slot(const fat_vol_t *vol, fat_dev_t dev,
     uint32_t dst_max = (target == BROWSE_TGT_SASI) ? RAMDISK_BYTES
                      : (target == BROWSE_TGT_BIOS) ? 65536u
                      : (FLOPPY_RAW_SIZE + 64u);
-    uint32_t dst_addr = (target == BROWSE_TGT_SASI) ? DDR2_RAMDISK : DDR2_STAGING;
 
-    if (ent->size == 0u || ent->size > dst_max) {
+    if (ent->size < 512u || ent->size > dst_max) {
         osd_set_msg("File size invalid for target slot.");
-        return;
-    }
-
-    osd_set_msg("Loading file...");
-    kvm_osd_redraw();
-
-    if (fat_read_file_to_addr(vol, ent->first_clus, ent->size, dst_addr, dst_max) != 0) {
-        osd_set_msg("Read error while loading file.");
         return;
     }
 
     if (target == BROWSE_TGT_DRVA || target == BROWSE_TGT_DRVB) {
         uint8_t drv = (target == BROWSE_TGT_DRVA) ? 0u : 1u;
-        const uint8_t *buf = (const uint8_t *)(uintptr_t)DDR2_STAGING;
-        uint8_t hdr_off = (ent->size >= (FLOPPY_RAW_SIZE + FLOPPY_PCM_HDR) &&
-                           buf[0] == 'P' && buf[1] == 'C' && buf[2] == 'M' && buf[3] == 0u)
-                           ? FLOPPY_PCM_HDR : 0u;
-        blk_mount_floppy_from_buf(drv, buf, ent->size, ent->name);
-        blk_bind_writeback(drv, (uint8_t)dev, ent->first_clus, ent->size, hdr_off);
+        if (blk_mount_floppy_lazy(drv, (uint8_t)dev, ent->first_clus, ent->size, ent->name) != 0) {
+            osd_set_msg("Failed to bind floppy image.");
+            return;
+        }
         char msg[48];
         uint32_t p = app_str(msg, 0u, sizeof(msg), drv == 0u ? "Mounted A: " : "Mounted B: ");
-        (void)app_str(msg, p, sizeof(msg), ent->name);
+        (void)app_str_trunc(msg, p, sizeof(msg), ent->name, 34u);
         osd_set_msg(msg);
         g_osd_page = OSD_PAGE_DISKS;
-        g_osd_cursor = (drv == 0u) ? 0u : 4u;
+        g_osd_cursor = (drv == 0u) ? 0u : 5u;
         g_osd_scroll = 0u;
     } else if (target == BROWSE_TGT_SASI) {
-        blk_mount_sasi_from_ddr2(ent->size);
-        str_cp(g_pn.sasi_name, ent->name, sizeof(g_pn.sasi_name));
-        blk_bind_writeback(2u, (uint8_t)dev, ent->first_clus, ent->size, 0u);
+        if (blk_mount_sasi_lazy((uint8_t)dev, ent->first_clus, ent->size, ent->name) != 0) {
+            osd_set_msg("Failed to bind SASI image.");
+            return;
+        }
         char msg[48];
         uint32_t p = app_str(msg, 0u, sizeof(msg), "Mounted SASI: ");
-        (void)app_str(msg, p, sizeof(msg), ent->name);
+        (void)app_str_trunc(msg, p, sizeof(msg), ent->name, 31u);
         osd_set_msg(msg);
         g_osd_page = OSD_PAGE_DISKS;
-        g_osd_cursor = 8u;
+        g_osd_cursor = 10u;
         g_osd_scroll = 0u;
     } else if (target == BROWSE_TGT_BIOS) {
+        osd_set_msg("Loading BIOS...");
+        kvm_osd_redraw();
+        if (fat_read_file_to_addr(vol, ent->first_clus, ent->size, DDR2_STAGING, 65536u) != 0) {
+            osd_set_msg("Read error while loading BIOS.");
+            return;
+        }
         blk_flush_all();
         NMB_CTRL |= NMB_CTRL_HOLD_RST;
-        for (uint32_t w = 0u; w < 16384u; ++w)
-            REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
+        ddr_copy_ddr_to_ddr(NMB_BIOS_DDR, DDR2_STAGING, 65536u);
         nmb_reset_pulse();
         osd_set_msg("Loaded BIOS ROM and reset Nimbus.");
         g_osd_page = OSD_PAGE_DISKS;
-        g_osd_cursor = 10u;
+        g_osd_cursor = 12u;
         g_osd_scroll = 0u;
     }
 }
@@ -694,10 +689,12 @@ static void render_page_main(void)
 
     char line[72];
     p = app_str(line, 0u, sizeof(line), "A:");
-    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY", 22u);
+    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[0] ? (g_pn.drv_a_name[0] ? g_pn.drv_a_name : "MOUNTED") : "EMPTY", 20u);
+    if (blk_load_percent(0u) < 100u) p = app_str(line, p, sizeof(line), "[LD]");
     if (g_pn.drv_dirty[0]) p = app_str(line, p, sizeof(line), "[D]");
     p = app_str(line, p, sizeof(line), "  B:");
-    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY", 22u);
+    p = app_str_trunc(line, p, sizeof(line), g_pn.drv_present[1] ? (g_pn.drv_b_name[0] ? g_pn.drv_b_name : "MOUNTED") : "EMPTY", 20u);
+    if (blk_load_percent(1u) < 100u) p = app_str(line, p, sizeof(line), "[LD]");
     if (g_pn.drv_dirty[1]) p = app_str(line, p, sizeof(line), "[D]");
     osd_puts_clip(ROW_BODY + 12u, WIN_INNER_COL, WIN_COL + WIN_W - 1u, line, ATTR_DIM);
 }
@@ -706,9 +703,15 @@ static uint32_t append_drv_badges(char *s, uint32_t p, uint32_t cap, uint8_t slo
 {
     uint8_t src = (slot < 2u) ? g_pn.drv_src[slot] : g_pn.sasi_src;
     uint8_t wp  = (slot < 2u) ? g_pn.drv_wp[slot]  : 0u;
+    uint8_t lp  = blk_load_percent(slot);
     uint32_t dc = blk_dirty_count(slot);
     if (src == 1u) p = app_str(s, p, cap, " [SD]");
     else if (src == 2u) p = app_str(s, p, cap, " [USB]");
+    if (lp < 100u) {
+        p = app_str(s, p, cap, " [LD:");
+        p = app_u32(s, p, cap, lp);
+        p = app_str(s, p, cap, " PCT]");
+    }
     if (wp) p = app_str(s, p, cap, " [WP]");
     if (dc > 0u) {
         p = app_str(s, p, cap, " [DIRTY:");
@@ -2155,6 +2158,14 @@ void kvm_osd_poll(void)
         if ((uint32_t)(now - g_last_mon_us) >= 200000u) {
             g_last_mon_us = now;
             kvm_osd_redraw();
+        }
+    } else if (g_pn.osd_visible && (g_osd_page == OSD_PAGE_DISKS || g_osd_page == OSD_PAGE_MAIN)) {
+        if (blk_load_percent(0u) < 100u || blk_load_percent(1u) < 100u || blk_load_percent(2u) < 100u) {
+            uint32_t now = SYS_TIME_LO;
+            if ((uint32_t)(now - g_last_mon_us) >= 250000u) {
+                g_last_mon_us = now;
+                kvm_osd_redraw();
+            }
         }
     }
 

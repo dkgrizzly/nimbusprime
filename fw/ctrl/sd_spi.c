@@ -203,7 +203,7 @@ static int fat_stream_file(blk_rd_sec_fn rd_sec, uint32_t fat_lba, uint32_t data
     uint32_t dst = dst_addr;
     uint32_t c   = start_clus;
     uint32_t eoc = is_f32 ? 0x0FFFFFF8u : 0xFFF8u;
-    uint8_t  fsec[512];
+    uint8_t  fsec[512] __attribute__((aligned(4)));
 
     while (rem > 0u && c >= 2u && c < eoc) {
         uint32_t cl_lba = data_lba + (c - 2u) * spc;
@@ -211,8 +211,7 @@ static int fat_stream_file(blk_rd_sec_fn rd_sec, uint32_t fat_lba, uint32_t data
             if (rd_sec(cl_lba + s, fsec) != 0)
                 return -1;
             uint32_t take = (rem > 512u) ? 512u : rem;
-            for (uint32_t w = 0u; w < ((take + 3u) >> 2); ++w)
-                REG32(dst + (w << 2)) = rd32(fsec + (w << 2));
+            ddr_copy_to_ddr(dst, fsec, take);
             dst += take;
             rem -= take;
         }
@@ -227,10 +226,11 @@ static int fat_stream_file(blk_rd_sec_fn rd_sec, uint32_t fat_lba, uint32_t data
     return (rem == 0u) ? 0 : -1;
 }
 
-int fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag)
+int fat_automount(uint8_t dev, const char *src_tag)
 {
-    uint8_t sec[512];
-    if (!rd_sec || rd_sec(0u, sec) != 0)
+    blk_rd_sec_fn rd_sec = (dev == 1u) ? usb_msc_read_sector : sd_card_read_sector;
+    uint8_t sec[512] __attribute__((aligned(4)));
+    if (rd_sec(0u, sec) != 0)
         return -1;
     if (sec[510] != 0x55u || sec[511] != 0xAAu)
         return -1;
@@ -293,28 +293,24 @@ int fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag)
                 continue;
 
             if (!mounted_drva && name_eq_83(d, "DRVA    ", "IMG") && fsize <= (FLOPPY_RAW_SIZE + 64u)) {
-                if (fat_stream_file(rd_sec, fat_lba, data_lba, spc, is_f32, clus, DDR2_STAGING, fsize, DDR2_STAGING_MAX) == 0) {
-                    blk_mount_floppy_from_buf(0u, (const uint8_t *)(uintptr_t)DDR2_STAGING, fsize, "DRVA.IMG");
+                if (blk_mount_floppy_lazy(0u, dev, clus, fsize, "DRVA.IMG") == 0) {
                     mounted_drva = 1u;
-                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted DRVA.IMG on A:\n");
+                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted DRVA.IMG on A: (lazy)\n");
                 }
             } else if (!mounted_drvb && name_eq_83(d, "DRVB    ", "IMG") && fsize <= (FLOPPY_RAW_SIZE + 64u)) {
-                if (fat_stream_file(rd_sec, fat_lba, data_lba, spc, is_f32, clus, DDR2_STAGING, fsize, DDR2_STAGING_MAX) == 0) {
-                    blk_mount_floppy_from_buf(1u, (const uint8_t *)(uintptr_t)DDR2_STAGING, fsize, "DRVB.IMG");
+                if (blk_mount_floppy_lazy(1u, dev, clus, fsize, "DRVB.IMG") == 0) {
                     mounted_drvb = 1u;
-                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted DRVB.IMG on B:\n");
+                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted DRVB.IMG on B: (lazy)\n");
                 }
             } else if (!mounted_sasi && name_eq_83(d, "SASI    ", "IMG") && fsize > (FLOPPY_RAW_SIZE + 64u) && fsize <= RAMDISK_BYTES) {
-                if (fat_stream_file(rd_sec, fat_lba, data_lba, spc, is_f32, clus, DDR2_RAMDISK, fsize, RAMDISK_BYTES) == 0) {
-                    blk_mount_sasi_from_ddr2(fsize);
+                if (blk_mount_sasi_lazy(dev, clus, fsize, "SASI.IMG") == 0) {
                     mounted_sasi = 1u;
-                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted SASI.IMG\n");
+                    uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted SASI.IMG (lazy)\n");
                 }
             } else if (!mounted_bios && name_eq_83(d, "BIOS    ", "ROM") && fsize == 65536u) {
                 if (fat_stream_file(rd_sec, fat_lba, data_lba, spc, is_f32, clus, DDR2_STAGING, fsize, 65536u) == 0) {
                     NMB_CTRL |= NMB_CTRL_HOLD_RST;
-                    for (uint32_t w = 0u; w < 16384u; ++w)
-                        REG32(NMB_BIOS_DDR + (w << 2)) = REG32(DDR2_STAGING + (w << 2));
+                    ddr_copy_ddr_to_ddr(NMB_BIOS_DDR, DDR2_STAGING, 65536u);
                     mounted_bios = 1u;
                     uart_puts("["); uart_puts(src_tag); uart_puts("] Loaded BIOS.ROM\n");
                 }
@@ -332,13 +328,10 @@ int fat_automount(blk_rd_sec_fn rd_sec, const char *src_tag)
     }
 
     if (!mounted_drva && fallback_img_clus != 0u) {
-        if (fat_stream_file(rd_sec, fat_lba, data_lba, spc, is_f32, fallback_img_clus,
-                            DDR2_STAGING, fallback_img_size, DDR2_STAGING_MAX) == 0) {
-            blk_mount_floppy_from_buf(0u, (const uint8_t *)(uintptr_t)DDR2_STAGING,
-                                      fallback_img_size, fallback_name);
+        if (blk_mount_floppy_lazy(0u, dev, fallback_img_clus, fallback_img_size, fallback_name) == 0) {
             mounted_drva = 1u;
             uart_puts("["); uart_puts(src_tag); uart_puts("] Mounted ");
-            uart_puts(fallback_name); uart_puts(" on A:\n");
+            uart_puts(fallback_name); uart_puts(" on A: (lazy)\n");
         }
     }
 
@@ -420,7 +413,7 @@ void sd_card_init_and_scan(void)
     g_pn.sd_ok = 1u;
     g_sd_sectors = sd_read_csd_sectors();
     uart_puts(g_sd_sdhc ? "[SD] SDHC card ready @ 12.5 MHz\n" : "[SD] SDSC card ready @ 12.5 MHz\n");
-    (void)fat_automount(sd_card_read_sector, "SD");
+    (void)fat_automount(0u, "SD");
 }
 
 void sd_card_rescan(void)

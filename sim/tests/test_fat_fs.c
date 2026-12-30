@@ -292,10 +292,24 @@ int main(void)
     assert(sasi_vol.is_fat32 == 0u);
     assert(sasi_vol.total_clus >= 4085u && sasi_vol.total_clus <= 65524u);
 
+    /* 11. Verify fat_cluster_lba(), fat_next_cluster(), and FAT cache invalidation */
+    assert(fat_cluster_lba(&sd, flp_clus) == sd.data_lba + (flp_clus - 2u) * (uint32_t)sd.spc);
+    uint32_t walked = 0u;
+    uint32_t cur_c = flp_clus;
+    while (cur_c >= 2u && walked < 2048u) {
+        ++walked;
+        cur_c = fat_next_cluster(&sd, cur_c);
+    }
+    uint32_t exp_clus = (737280u + ((uint32_t)sd.spc * 512u) - 1u) / ((uint32_t)sd.spc * 512u);
+    assert(walked == exp_clus);
+    /* Deleting the file must invalidate the FAT read cache immediately */
+    assert(fat_delete(&sd, 0u, "New Blank Floppy 720K.img") == 0);
+    assert(fat_next_cluster(&sd, flp_clus) == 0u);
+
     free(pat);
     free(chk);
     free(g_sd_buf);
     free(g_usb_buf);
-    printf("PASS: test_fat_fs (FAT16/FAT32 format, LFN/SFN, blank floppy/SASI images, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
+    printf("PASS: test_fat_fs (FAT16/FAT32 format, LFN/SFN, cluster cache, blank floppy/SASI images, mkdir, R/W, unaligned PCM+13, rename, delete, SD<->USB copy)\n");
     return 0;
 }

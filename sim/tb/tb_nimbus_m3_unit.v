@@ -86,7 +86,7 @@ module tb_nimbus_m3_unit;
     wire       fdc_irq, fdc_drq, fdc_mot, fdc_pres, fdc_hreq, fdc_hwr, fdc_hdrv, fdc_hside;
 
     nimbus_fdc_if u_fdc (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .soft_rst(1'b0),
         .io_rd(fdc_rd), .io_wr(fdc_wr), .io_is_400(fdc_400), .io_reg(fdc_reg), .io_wdata(fdc_wd), .io_rdata(fdc_rdv),
         .reg400(reg400), .fdc_irq(fdc_irq), .fdc_drq(fdc_drq), .fdc_motor_on(fdc_mot), .fdc_cur_present(fdc_pres),
         .host_drv_present(2'b01), .host_drv_wp(2'b00),
@@ -106,7 +106,7 @@ module tb_nimbus_m3_unit;
     wire [79:0] sasi_cdb;
 
     nimbus_sasi_if u_sasi (
-        .clk(clk), .rst_n(rst_n),
+        .clk(clk), .rst_n(rst_n), .soft_rst(1'b0),
         .io_rd(sasi_rd), .io_wr(sasi_wr), .io_is_data(sasi_dat), .io_wdata(sasi_wd), .io_rdata(sasi_rdv),
         .fdc_motor_on(fdc_mot), .fdc_cur_present(fdc_pres), .sasi_dma_en(1'b1),
         .sasi_irq(sasi_irq), .sasi_drq(sasi_drq),
@@ -185,8 +185,17 @@ module tb_nimbus_m3_unit;
         @(posedge clk); #1;
         if (!fdc_irq) begin $display("FAIL: FDC completion IRQ not asserted"); $finish(1); end
 
-        // --- 5. SASI/SCSI INQUIRY CDB -> DATA_IN -> STATUS -> MESSAGE ---
-        sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h06; @(posedge clk); // SEL | IRQ_EN
+        // --- 5. SASI/SCSI BUS_FREE probe, loopback, INQUIRY CDB -> DATA_IN -> STATUS -> MESSAGE ---
+        sasi_dat <= 1'b0; #1;
+        if (sasi_rdv[7:3] !== 5'b00001) begin $display("FAIL: SASI BUS_FREE status=%h", sasi_rdv); $finish(1); end
+        // Verify $0418 data latch loopback in PH_BUS_FREE
+        sasi_wr <= 1'b1; sasi_dat <= 1'b1; sasi_wd <= 8'h55; @(posedge clk); sasi_wr <= 1'b0; #1;
+        if (sasi_rdv !== 8'h55) begin $display("FAIL: SASI loopback 0x55 got %h", sasi_rdv); $finish(1); end
+        sasi_wr <= 1'b1; sasi_dat <= 1'b1; sasi_wd <= 8'hAA; @(posedge clk); sasi_wr <= 1'b0; #1;
+        if (sasi_rdv !== 8'hAA) begin $display("FAIL: SASI loopback 0xAA got %h", sasi_rdv); $finish(1); end
+        // Select Target ID 0 before asserting SEL | IRQ_EN
+        sasi_wr <= 1'b1; sasi_dat <= 1'b1; sasi_wd <= 8'h01; @(posedge clk);
+        sasi_dat <= 1'b0; sasi_wd <= 8'h06; @(posedge clk); // SEL | IRQ_EN
         sasi_dat <= 1'b1;
         sasi_wd <= 8'h12; @(posedge clk); // INQUIRY
         sasi_wd <= 8'h00; @(posedge clk);
@@ -223,6 +232,10 @@ module tb_nimbus_m3_unit;
         sasi_dat <= 1'b0; sasi_wd <= 8'h02; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk); #1;
         if (sasi_rdv[4] !== 1'b1) begin $display("FAIL: SASI did not respond to Target ID 0"); $finish(1); end
         sasi_wr <= 1'b1; sasi_dat <= 1'b0; sasi_wd <= 8'h01; @(posedge clk); sasi_wr <= 1'b0; @(posedge clk);
+        sasi_dat <= 1'b1; #1;
+        if (sasi_rdv !== 8'h00) begin $display("FAIL: SASI post-RST loopback got %h", sasi_rdv); $finish(1); end
+        sasi_dat <= 1'b0; #1;
+        if (sasi_rdv[7:3] !== 5'b00001) begin $display("FAIL: SASI post-RST status=%h", sasi_rdv); $finish(1); end
 
         // --- 6. PT8211 16-bit DAC framing (WS=1 Left, WS=0 Right, rising BCK capture) ---
         psg_wr <= 1'b1;
