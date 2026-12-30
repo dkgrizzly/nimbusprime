@@ -1189,6 +1189,27 @@ static int sasi_resolve_lun(uint8_t lun, uint32_t *base_out, uint32_t *secs_out)
     return 0;
 }
 
+/* Determine expected DATA_OUT byte count for RM Nimbus BIOS 0xA109 init commands
+ * (Xebec 0x0C, or controller-type-2 opcode at sec0[0x21] such as 0x10 / 0x15 / 0xC2). */
+static uint16_t sasi_bios_init_param_len(uint32_t lun_base, uint8_t op, uint16_t fallback)
+{
+    if (sasi_custom_lun0_secs != 0u && lun_base == DDR2_RAMDISK &&
+        g_wb[2].lazy_active && !slot_is_loaded(2u, 0u)) {
+        (void)slot_load_one_sector(2u, 0u);
+    }
+    uint8_t b0    = REG8(lun_base + 0x00u);
+    uint8_t ctype = REG8(lun_base + 0x1Eu);
+    uint8_t plen  = REG8(lun_base + 0x20u);
+    uint8_t cop   = REG8(lun_base + 0x21u);
+    if (((b0 & 0xFDu) == 0xE9u) && plen >= 1u && plen <= 0x15u) {
+        if (ctype == 0x02u && cop == op && plen >= 2u)
+            return (uint16_t)(plen - 1u);
+        if (ctype != 0x02u && op == 0x0Cu)
+            return (uint16_t)plen;
+    }
+    return fallback;
+}
+
 static void serve_sasi_cdb(void)
 {
     g_pn.sasi_ops++;
@@ -1258,12 +1279,13 @@ static void serve_sasi_cdb(void)
             sasi_send_resp(4u, 0u, 0x00u, 0u);
         }
     } else if (op == 0x0Cu) {
-        /* Xebec Initialize Drive Characteristics: accept & discard 8-byte DATA_OUT */
+        /* Xebec Initialize Drive Characteristics: accept & discard DATA_OUT params */
+        uint16_t dlen = sasi_bios_init_param_len(lun_base, op, 8u);
         sasi_is_write  = 1u;
         sasi_data_mode = 1u;
         sasi_rem_blks  = 0u;
         sasi_sense_key = 0u;
-        sasi_send_resp(3u, 8u, 0x00u, 0u);
+        sasi_send_resp(3u, dlen, 0x00u, 0u);
     } else if (op == 0x0Eu) {
         /* Xebec S1410 READ SECTOR BUFFER (loopback diagnostic) */
         for (uint32_t i = 0u; i < 512u; ++i)
@@ -1279,12 +1301,13 @@ static void serve_sasi_cdb(void)
         sasi_send_resp(3u, 512u, 0x00u, 0u);
     } else if (op == 0x15u) {
         /* MODE SELECT(6): accept & discard parameter list if length > 0 */
+        uint16_t dlen = (cdb[4] > 0u) ? (uint16_t)cdb[4] : sasi_bios_init_param_len(lun_base, op, 0u);
         sasi_sense_key = 0u;
-        if (cdb[4] > 0u) {
+        if (dlen > 0u) {
             sasi_is_write  = 1u;
             sasi_data_mode = 1u;
             sasi_rem_blks  = 0u;
-            sasi_send_resp(3u, (uint16_t)cdb[4], 0x00u, 0u);
+            sasi_send_resp(3u, dlen, 0x00u, 0u);
         } else {
             sasi_send_resp(4u, 0u, 0x00u, 0u);
         }
@@ -1398,13 +1421,29 @@ static void serve_sasi_cdb(void)
         else
             sasi_send_resp(2u, (alloc_len < 4u) ? alloc_len : 4u, 0x00u, 0u);
     } else {
-        /* Log unhandled opcode and return GOOD */
+        /* Handle RM BIOS 0xA109 drive-parameter DATA_OUT opcodes (e.g. 0x10) */
         static const char hx[16] = "0123456789ABCDEF";
-        uart_puts("[SASI] op=0x");
-        uart_putc(hx[(op >> 4) & 0xFu]);
-        uart_putc(hx[op & 0xFu]);
-        uart_putc('\n');
-        sasi_send_resp(4u, 0u, 0x00u, 0u);
+        uint16_t dlen = sasi_bios_init_param_len(lun_base, op, (op == 0x10u) ? 8u : 0u);
+        if (dlen > 0u) {
+            uart_puts("[SASI] init op=0x");
+            uart_putc(hx[(op >> 4) & 0xFu]);
+            uart_putc(hx[op & 0xFu]);
+            uart_puts(" len=0x");
+            uart_putc(hx[(dlen >> 4) & 0xFu]);
+            uart_putc(hx[dlen & 0xFu]);
+            uart_putc('\n');
+            sasi_is_write  = 1u;
+            sasi_data_mode = 1u;
+            sasi_rem_blks  = 0u;
+            sasi_sense_key = 0u;
+            sasi_send_resp(3u, dlen, 0x00u, 0u);
+        } else {
+            uart_puts("[SASI] op=0x");
+            uart_putc(hx[(op >> 4) & 0xFu]);
+            uart_putc(hx[op & 0xFu]);
+            uart_putc('\n');
+            sasi_send_resp(4u, 0u, 0x00u, 0u);
+        }
     }
 }
 
